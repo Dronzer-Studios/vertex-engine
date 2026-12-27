@@ -81,10 +81,34 @@ public final class VertexEngine {
      * Entry point patched into {@code DedicatedServer#initServer}. A second call is ignored
      * rather than rebuilding the registry underneath a running server.
      */
+    /**
+     * Sets the system properties listed in {@code file} that the command line did not, for hosts where the command line
+     * cannot be changed. Runs before plugins load, so plugins see them; the JVM's own flags are already fixed by then.
+     */
+    private static void applySystemProperties(Path file) {
+        if (!Files.isRegularFile(file)) {
+            return;
+        }
+        java.util.Properties listed = new java.util.Properties();
+        try (java.io.Reader reader = Files.newBufferedReader(file)) {
+            listed.load(reader);
+        } catch (IOException ex) {
+            LOGGER.error(TAG + "could not read " + file, ex);
+            return;
+        }
+        for (String name : listed.stringPropertyNames()) {
+            if (System.getProperty(name) == null) {
+                System.setProperty(name, listed.getProperty(name));
+                LOGGER.info(TAG + "system property " + name + "=" + listed.getProperty(name));
+            }
+        }
+    }
+
     public static void boot(File serverDirectory) {
         if (instance != null) {
             return;
         }
+        applySystemProperties(serverDirectory.toPath().resolve("vertex").resolve("system.properties"));
         VertexProfiler.boot(serverDirectory.toPath().resolve("vertex"));
         Runtime.getRuntime().addShutdownHook(new Thread(VertexProfiler::shutdown, "Vertex Profiler shutdown"));
         if (VertexChunkTimings.enabled()) {

@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vertex-build <build@localhost>
+Date: Sun, 27 Dec 2026 04:42:19 +0000
+Subject: [PATCH] Vertex lightning rods without disk reads
+
+
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 35ab432bbd59aba80a6eaca1769e6aa82c8a7e46..1d3d5f5475df23ab45f6aaa6d627eae50d10eee6 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -1187,15 +1187,20 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+     }
+ 
+     public Optional<BlockPos> findLightningRod(final BlockPos center) {
+-        Optional<BlockPos> nearbyLightningRod = this.getPoiManager()
+-            .findClosest(
+-                p -> p.is(PoiTypes.LIGHTNING_ROD),
+-                lightningRodPos -> lightningRodPos.getY() == this.getHeight(Heightmap.Types.WORLD_SURFACE, lightningRodPos.getX(), lightningRodPos.getZ()) - 1,
+-                center,
+-                128,
+-                PoiManager.Occupancy.ANY
+-            );
+-        return nearbyLightningRod.map(blockPos -> blockPos.above(1));
++        // Vertex start - only consider what is loaded: reading rods or heights from disk here stalls the whole region
++        final net.minecraft.world.entity.ai.village.poi.PoiRecord nearbyLightningRod = ca.spottedleaf.moonrise.patches.poi_lookup.PoiAccess.findNearestPoiRecord(
++            this.getPoiManager(),
++            p -> p.is(PoiTypes.LIGHTNING_ROD),
++            lightningRodPos -> this.getChunkIfLoaded(lightningRodPos.getX() >> 4, lightningRodPos.getZ() >> 4) != null
++                && lightningRodPos.getY() == this.getHeight(Heightmap.Types.WORLD_SURFACE, lightningRodPos.getX(), lightningRodPos.getZ()) - 1,
++            center,
++            128,
++            128.0 * 128.0,
++            PoiManager.Occupancy.ANY,
++            false
++        );
++        return nearbyLightningRod == null ? Optional.empty() : Optional.of(nearbyLightningRod.getPos().above(1));
++        // Vertex end
+     }
+ 
+     protected BlockPos findLightningTargetAround(final BlockPos pos) {

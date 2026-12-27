@@ -97,10 +97,9 @@ public final class VertexChunkBridge {
      */
     public static boolean skipNoise(final ServerLevel level, final ChunkGenerator generator,
                                     final ChunkAccess chunk) {
-        // vertexGeneratedTerrain is not saved. A chunk the module generated at BIOMES that was
-        // unloaded and read back before NOISE arrives here without it, and used to get vanilla
-        // noise, surface and carvers on top -- ~4% of chunks under Chunky. Generating it again is
-        // deterministic and far cheaper than the vanilla passes.
+        // An unfinished chunk is saved with the flag, so one unloaded and read back before NOISE
+        // still has it. A chunk saved by an older build does not, and would get vanilla noise,
+        // surface and carvers on top: generate it again, which is deterministic.
         if (!chunk.vertexGeneratedTerrain) {
             generateChunk(level, generator, chunk);
         }
@@ -124,7 +123,7 @@ public final class VertexChunkBridge {
      */
     public static boolean skipFeatures(final ServerLevel level, final ChunkGenerator generator,
                                        final ChunkAccess chunk) {
-        // As in skipNoise: a reload loses the flag, and running vanilla features over terrain the
+        // As in skipNoise: a chunk an older build saved lacks the flag, and running vanilla features over terrain the
         // module already decorated would place everything twice. Nothing writes this chunk
         // between the module's write and here (the server's noise, surface and carver passes
         // are skipped, and structures only write the chunk being decorated), so regenerating

@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vertex-build <build@localhost>
+Date: Sun, 27 Dec 2026 18:40:34 +0000
+Subject: [PATCH] Vertex keep module terrain across a save
+
+
+diff --git a/net/minecraft/world/level/chunk/storage/SerializableChunkData.java b/net/minecraft/world/level/chunk/storage/SerializableChunkData.java
+index 9cb4e186aa9abe9c628b46e3764b76a149509f2d..5830637ae1e6434f7734e096a254ff39eea65500 100644
+--- a/net/minecraft/world/level/chunk/storage/SerializableChunkData.java
++++ b/net/minecraft/world/level/chunk/storage/SerializableChunkData.java
+@@ -93,10 +93,12 @@ public record SerializableChunkData(
+     List<CompoundTag> blockEntities,
+     CompoundTag structureData
+     , net.minecraft.nbt.@Nullable Tag persistentDataContainer // CraftBukkit - persistentDataContainer
++    , boolean vertexGeneratedTerrain // Vertex - keep across a save which of an unfinished chunk's stages a module already did
+ ) {
+     private static final Codec<List<SavedTick<Block>>> BLOCK_TICKS_CODEC = SavedTick.codec(BuiltInRegistries.BLOCK.byNameCodec()).listOf();
+     private static final Codec<List<SavedTick<Fluid>>> FLUID_TICKS_CODEC = SavedTick.codec(BuiltInRegistries.FLUID.byNameCodec()).listOf();
+     private static final Logger LOGGER = LogUtils.getLogger();
++    private static final String VERTEX_GENERATED_TAG = "vertex_generated"; // Vertex - only written for unfinished chunks
+     private static final String TAG_UPGRADE_DATA = "UpgradeData";
+     private static final String BLOCK_TICKS_TAG = "block_ticks";
+     private static final String FLUID_TICKS_TAG = "fluid_ticks";
+@@ -260,6 +262,7 @@ public record SerializableChunkData(
+             blockEntities,
+             structureData
+             , chunkData.get("ChunkBukkitValues") // CraftBukkit - ChunkBukkitValues
++            , chunkData.getBooleanOr(VERTEX_GENERATED_TAG, false) // Vertex
+         );
+     }
+ 
+@@ -384,6 +387,7 @@ public record SerializableChunkData(
+             }
+ 
+             protoChunk.setPersistedStatus(this.chunkStatus);
++            protoChunk.vertexGeneratedTerrain = this.vertexGeneratedTerrain; // Vertex
+             if (this.chunkStatus.isOrAfter(ChunkStatus.INITIALIZE_LIGHT)) {
+                 protoChunk.setLightEngine(lightEngine);
+             }
+@@ -549,6 +553,7 @@ public record SerializableChunkData(
+             blockEntities,
+             structureData
+             , persistentDataContainer // CraftBukkit - persistentDataContainer
++            , chunk.vertexGeneratedTerrain // Vertex
+         );
+     }
+ 
+@@ -562,6 +567,11 @@ public record SerializableChunkData(
+         tag.putString("Status", BuiltInRegistries.CHUNK_STATUS.getKey(this.chunkStatus).toString());
+         tag.storeNullable("blending_data", BlendingData.Packed.CODEC, this.blendingData);
+         tag.storeNullable("below_zero_retrogen", BelowZeroRetrogen.CODEC, this.belowZeroRetrogen);
++        // Vertex start - without this, an unfinished chunk that is unloaded and read back is generated all over again
++        if (this.vertexGeneratedTerrain && this.chunkStatus.getChunkType() == ChunkType.PROTOCHUNK) {
++            tag.putBoolean(VERTEX_GENERATED_TAG, true);
++        }
++        // Vertex end
+         if (!this.upgradeData.isEmpty()) {
+             tag.put("UpgradeData", this.upgradeData.write());
+         }

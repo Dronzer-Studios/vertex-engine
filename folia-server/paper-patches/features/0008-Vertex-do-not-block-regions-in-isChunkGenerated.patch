@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vertex-build <build@localhost>
+Date: Sun, 27 Dec 2026 18:51:11 +0000
+Subject: [PATCH] Vertex do not block regions in isChunkGenerated
+
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
+index 89d545a6d6396423a53d4c655fb7bae7a98b84fc..9799b0ddfe0eecffb5bf202be1e2b2635f1005ea 100644
+--- a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
++++ b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
+@@ -402,9 +402,26 @@ public class CraftWorld extends CraftRegionAccessor implements World {
+     public boolean isChunkGenerated(int x, int z) {
+         // Paper start - Fix this method
+         if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this.getHandle(), x, z)) { // Folia - region threading
+-            return java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+-                return CraftWorld.this.isChunkGenerated(x, z);
+-            }, (run) -> { io.papermc.paper.threadedregions.RegionizedServer.getInstance().taskQueue.queueChunkTask(this.getHandle(), x, z, run);}).join(); // Folia - region threading
++            // Vertex start - do not block the owning region on the load. A tick thread that waits runs other queued
++            // chunk tasks meanwhile, and when those are more of these calls they nest without limit
++            final java.util.concurrent.CompletableFuture<Boolean> generated = new java.util.concurrent.CompletableFuture<>();
++            io.papermc.paper.threadedregions.RegionizedServer.getInstance().taskQueue.queueChunkTask(this.getHandle(), x, z, () -> {
++                try {
++                    final ChunkAccess loaded = this.world.getChunkSource().getChunkAtImmediately(x, z);
++                    if (loaded != null) {
++                        generated.complete(loaded instanceof ImposterProtoChunk || loaded instanceof net.minecraft.world.level.chunk.LevelChunk);
++                        return;
++                    }
++                    ca.spottedleaf.moonrise.common.PlatformHooks.get().scheduleChunkLoad(
++                        this.world, x, z, false, ChunkStatus.EMPTY, true, ca.spottedleaf.concurrentutil.util.Priority.NORMAL,
++                        (final ChunkAccess read) -> generated.complete(read != null && read.getPersistedStatus() == ChunkStatus.FULL)
++                    );
++                } catch (final Throwable thr) {
++                    generated.completeExceptionally(thr);
++                }
++            });
++            return generated.join();
++            // Vertex end - do not block the owning region on the load
+         }
+         ChunkAccess chunk = world.getChunkSource().getChunkAtImmediately(x, z);
+         if (chunk != null) {

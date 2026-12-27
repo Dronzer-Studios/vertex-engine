@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vertex-build <build@localhost>
+Date: Sat, 26 Dec 2026 04:39:33 +0000
+Subject: [PATCH] Vertex always-on profiler hooks
+
+Times plugin event handlers and scheduled tasks, and adds /vprofiler.
+
+diff --git a/src/main/java/io/papermc/paper/command/PaperCommands.java b/src/main/java/io/papermc/paper/command/PaperCommands.java
+index 6216147f4d4c04ba616375430a91232d5ebe838a..93b7168f7efad6838e406dfdbf70f4ddacdc0f3b 100644
+--- a/src/main/java/io/papermc/paper/command/PaperCommands.java
++++ b/src/main/java/io/papermc/paper/command/PaperCommands.java
+@@ -25,6 +25,7 @@ public final class PaperCommands {
+         COMMANDS.put("paper", new PaperCommand("paper"));
+         COMMANDS.put("tps", new io.papermc.paper.threadedregions.commands.CommandServerHealth()); // Folia - region threading
+         COMMANDS.put("profiler", new io.papermc.paper.threadedregions.commands.CommandProfiler()); // Folia - region threading - profiler
++        COMMANDS.put("vprofiler", new dev.vertex.engine.profiler.VertexProfilerCommand()); // Vertex - always-on profiler
+ 
+         COMMANDS.forEach((s, command) -> {
+             server.server.getCommandMap().register(s, "Paper", command);
+diff --git a/src/main/java/io/papermc/paper/plugin/manager/PaperEventManager.java b/src/main/java/io/papermc/paper/plugin/manager/PaperEventManager.java
+index 2a298ec2c95e9cc913926324dbbf192caa38b05f..97e4a8a5714b6a12153d11b5caaade40eb1f29f6 100644
+--- a/src/main/java/io/papermc/paper/plugin/manager/PaperEventManager.java
++++ b/src/main/java/io/papermc/paper/plugin/manager/PaperEventManager.java
+@@ -51,7 +51,14 @@ class PaperEventManager {
+             }
+ 
+             try {
+-                registration.callEvent(event);
++                // Vertex start - time every plugin's event handlers
++                final dev.vertex.engine.profiler.VertexProfiler.Span vertexSpan = dev.vertex.engine.profiler.VertexProfiler.begin();
++                try {
++                    registration.callEvent(event);
++                } finally {
++                    dev.vertex.engine.profiler.VertexProfiler.end(vertexSpan, "event", registration.getPlugin().getName(), event.getEventName());
++                }
++                // Vertex end - time every plugin's event handlers
+             } catch (AuthorNagException ex) {
+                 Plugin plugin = registration.getPlugin();
+ 
+diff --git a/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaAsyncScheduler.java b/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaAsyncScheduler.java
+index a1c153650b9146a245bf61ed3e89d407065da077..872b57e23c5d27c9d338eb2ce9f5c4d5c6c0d58e 100644
+--- a/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaAsyncScheduler.java
++++ b/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaAsyncScheduler.java
+@@ -213,7 +213,15 @@ public final class FoliaAsyncScheduler implements AsyncScheduler {
+             }
+ 
+             try {
+-                this.run.accept(this);
++                // Vertex start - time every plugin task
++                final String vertexTask = this.run.getClass().getName(); // read first: a task that cancels itself clears run
++                final dev.vertex.engine.profiler.VertexProfiler.Span vertexSpan = dev.vertex.engine.profiler.VertexProfiler.begin();
++                try {
++                    this.run.accept(this);
++                } finally {
++                    dev.vertex.engine.profiler.VertexProfiler.end(vertexSpan, "task", this.plugin.getName(), vertexTask);
++                }
++                // Vertex end - time every plugin task
+             } catch (final Throwable throwable) {
+                 this.plugin.getLogger().log(Level.WARNING, "Async task for " + this.plugin.getDescription().getFullName() + " generated an exception", throwable);
+             } finally {
+diff --git a/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaEntityScheduler.java b/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaEntityScheduler.java
+index 811b8efd155540beac19b70afa1885bff570cd3e..7903aaf2a74d73af945498640634d2eb9c54f4cc 100644
+--- a/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaEntityScheduler.java
++++ b/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaEntityScheduler.java
+@@ -164,7 +164,15 @@ public final class FoliaEntityScheduler implements EntityScheduler {
+ 
+             try {
+                 if (!retired) {
+-                    this.run.accept(this);
++                    // Vertex start - time every plugin task
++                    final String vertexTask = this.run.getClass().getName(); // read first: a task that cancels itself clears run
++                    final dev.vertex.engine.profiler.VertexProfiler.Span vertexSpan = dev.vertex.engine.profiler.VertexProfiler.begin();
++                    try {
++                        this.run.accept(this);
++                    } finally {
++                        dev.vertex.engine.profiler.VertexProfiler.end(vertexSpan, "task", this.plugin.getName(), vertexTask);
++                    }
++                    // Vertex end - time every plugin task
+                 } else {
+                     if (this.retired != null) {
+                         this.retired.run();
+diff --git a/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaGlobalRegionScheduler.java b/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaGlobalRegionScheduler.java
+index 14ffbcb66006878eacf310547dad53718f8308eb..89debc41d817b7fc56b702ac90720a173ea152d1 100644
+--- a/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaGlobalRegionScheduler.java
++++ b/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaGlobalRegionScheduler.java
+@@ -175,7 +175,15 @@ public class FoliaGlobalRegionScheduler implements GlobalRegionScheduler {
+             }
+ 
+             try {
+-                this.run.accept(this);
++                // Vertex start - time every plugin task
++                final String vertexTask = this.run.getClass().getName(); // read first: a task that cancels itself clears run
++                final dev.vertex.engine.profiler.VertexProfiler.Span vertexSpan = dev.vertex.engine.profiler.VertexProfiler.begin();
++                try {
++                    this.run.accept(this);
++                } finally {
++                    dev.vertex.engine.profiler.VertexProfiler.end(vertexSpan, "task", this.plugin.getName(), vertexTask);
++                }
++                // Vertex end - time every plugin task
+             } catch (final Throwable throwable) {
+                 this.plugin.getLogger().log(Level.WARNING, "Global task for " + this.plugin.getDescription().getFullName() + " generated an exception", throwable);
+             } finally {

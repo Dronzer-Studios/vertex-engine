@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vertex-build <build@localhost>
+Date: Sat, 26 Dec 2026 04:39:33 +0000
+Subject: [PATCH] Vertex always-on profiler hooks
+
+Feeds every region timer to the profiler of the ticking thread, times
+each chunk stage and each region task a plugin schedules.
+
+diff --git a/ca/spottedleaf/leafprofiler/RegionizedProfiler.java b/ca/spottedleaf/leafprofiler/RegionizedProfiler.java
+index 48223704c769b1920e5b7ad444f0ffea39d17c60..f90e3022ad7a058d0b3ce3d14d3183c37ae0f363 100644
+--- a/ca/spottedleaf/leafprofiler/RegionizedProfiler.java
++++ b/ca/spottedleaf/leafprofiler/RegionizedProfiler.java
+@@ -123,6 +123,18 @@ public final class RegionizedProfiler {
+             null, true, null, null
+         );
+ 
++        // Vertex start - always-on profiler
++        // Every tick thread owns a handle and a recorder. A region under /profiler brings its own
++        // handle, which borrows the recorder of the thread ticking it, so both see each timer.
++        public dev.vertex.engine.profiler.TickRecorder vertex;
++
++        public static Handle forTickThread() {
++            final Handle handle = new Handle(null, true, null, null);
++            handle.vertex = new dev.vertex.engine.profiler.TickRecorder();
++            return handle;
++        }
++        // Vertex end - always-on profiler
++
+         private Handle(final Profiler profiler, final boolean noOp,
+                        final RegionizedProfiler profilerGroup,
+                        final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> region) {
+@@ -168,6 +180,7 @@ public final class RegionizedProfiler {
+         }
+ 
+         public void startTimer(final int timerId) {
++            if (this.vertex != null) this.vertex.start(timerId); // Vertex - always-on profiler
+             if (this.noOp) {
+                 return;
+             }
+@@ -176,6 +189,7 @@ public final class RegionizedProfiler {
+         }
+ 
+         public void stopTimer(final int timerId) {
++            if (this.vertex != null) this.vertex.stop(timerId); // Vertex - always-on profiler
+             if (this.noOp) {
+                 return;
+             }
+@@ -192,11 +206,20 @@ public final class RegionizedProfiler {
+         }
+ 
+         public int getOrCreateTimerAndStart(final Supplier<String> name) {
+-            if (this.noOp) {
++            // Vertex start - always-on profiler
++            final boolean recording = this.vertex != null && this.vertex.isTicking();
++            if (this.noOp && !recording) {
+                 return -1;
+             }
+ 
+-            final int timer = this.profiler.registry.getOrCreateType(ProfilerRegistry.ProfileType.TIMER, name.get());
++            final int timer = LProfilerRegistry.GLOBAL_REGISTRY.getOrCreateType(ProfilerRegistry.ProfileType.TIMER, name.get());
++            if (recording) {
++                this.vertex.start(timer);
++            }
++            if (this.noOp) {
++                return timer;
++            }
++            // Vertex end - always-on profiler
+ 
+             this.profiler.startTimer(timer, System.nanoTime());
+ 
+diff --git a/io/papermc/paper/threadedregions/TickRegionScheduler.java b/io/papermc/paper/threadedregions/TickRegionScheduler.java
+index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..500dc0c42a9757d09c56a30f4a1f99e3d6b92748 100644
+--- a/io/papermc/paper/threadedregions/TickRegionScheduler.java
++++ b/io/papermc/paper/threadedregions/TickRegionScheduler.java
+@@ -144,7 +144,10 @@ public final class TickRegionScheduler {
+             tickThreadRunner.currentTickingWorldRegionizedData = region.regioniser.world.worldRegionData.get();
+             // Folia start - profiler
+             final ca.spottedleaf.leafprofiler.RegionizedProfiler.Handle profiler = region.getData().profiler;
+-            tickThreadRunner.profiler = profiler == null ? ca.spottedleaf.leafprofiler.RegionizedProfiler.Handle.NO_OP_HANDLE : profiler;
++            // Vertex start - always-on profiler
++            tickThreadRunner.profiler = profiler == null ? tickThreadRunner.vertexProfiler : profiler;
++            tickThreadRunner.profiler.vertex = tickThreadRunner.vertexProfiler.vertex;
++            // Vertex end - always-on profiler
+             // Folia end - profiler
+         } else {
+             tickThreadRunner.currentTickingWorldRegionizedData = null;
+@@ -288,6 +291,7 @@ public final class TickRegionScheduler {
+         private SchedulableTick currentTickingTask;
+         // Folia start - profiler
+         private ca.spottedleaf.leafprofiler.RegionizedProfiler.Handle profiler = ca.spottedleaf.leafprofiler.RegionizedProfiler.Handle.NO_OP_HANDLE;
++        private final ca.spottedleaf.leafprofiler.RegionizedProfiler.Handle vertexProfiler = ca.spottedleaf.leafprofiler.RegionizedProfiler.Handle.forTickThread(); // Vertex - always-on profiler
+         // Folia end - profiler
+ 
+         public TickThreadRunner(final ThreadGroup group, final Runnable run, final String name) {
+diff --git a/io/papermc/paper/threadedregions/TickRegions.java b/io/papermc/paper/threadedregions/TickRegions.java
+index a6ab9cb01f4f49f5f44b6ed324fa6d51139aabb6..c8d177c97f221becf0dc6ba5c6f0895185f38fd3 100644
+--- a/io/papermc/paper/threadedregions/TickRegions.java
++++ b/io/papermc/paper/threadedregions/TickRegions.java
+@@ -481,9 +481,10 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+         @Override
+         protected void tickRegion(final long tickCount, final long startTime, final long scheduledEnd) {
+             final ca.spottedleaf.leafprofiler.RegionizedProfiler.Handle profiler = io.papermc.paper.threadedregions.TickRegionScheduler.getProfiler(); // Folia - profiler
++            dev.vertex.engine.profiler.VertexProfiler.beginTick(profiler.vertex); // Vertex - always-on profiler
+             profiler.startTick(); try { // Folia - profiler
+             MinecraftServer.getServer().tickServer(startTime, scheduledEnd, TimeUnit.MILLISECONDS.toMillis(10L), this.region);
+-            } finally { profiler.stopTick(); } // Folia - profiler
++            } finally { profiler.stopTick(); dev.vertex.engine.profiler.VertexProfiler.endTick(profiler.vertex, this.region); } // Folia - profiler // Vertex - always-on profiler
+         }
+ 
+         @Override
+diff --git a/io/papermc/paper/threadedregions/scheduler/FoliaRegionScheduler.java b/io/papermc/paper/threadedregions/scheduler/FoliaRegionScheduler.java
+index 84fa22ac06f1c2533874e1677f4bbd899288c4d6..fefe90db7f59cb79516b6c1b1cf8d030ec84911b 100644
+--- a/io/papermc/paper/threadedregions/scheduler/FoliaRegionScheduler.java
++++ b/io/papermc/paper/threadedregions/scheduler/FoliaRegionScheduler.java
+@@ -331,7 +331,15 @@ public final class FoliaRegionScheduler implements RegionScheduler {
+             }
+ 
+             try {
+-                this.run.accept(this);
++                // Vertex start - time every plugin task
++                final String vertexTask = this.run.getClass().getName(); // read first: a task that cancels itself clears run
++                final dev.vertex.engine.profiler.VertexProfiler.Span vertexSpan = dev.vertex.engine.profiler.VertexProfiler.begin();
++                try {
++                    this.run.accept(this);
++                } finally {
++                    dev.vertex.engine.profiler.VertexProfiler.end(vertexSpan, "task", this.plugin.getName(), vertexTask);
++                }
++                // Vertex end - time every plugin task
+             } catch (final Throwable throwable) {
+                 this.plugin.getLogger().log(Level.WARNING, "Location task for " + this.plugin.getDescription().getFullName()
+                     + " in world " + world + " at " + chunkX + ", " + chunkZ + " generated an exception", throwable);
+diff --git a/net/minecraft/world/level/chunk/status/ChunkStep.java b/net/minecraft/world/level/chunk/status/ChunkStep.java
+index 9208924f54d5024bc50ad4501fbff9eb2a289181..a3bc501ede2df7c47cb27475778745f9b74a3061 100644
+--- a/net/minecraft/world/level/chunk/status/ChunkStep.java
++++ b/net/minecraft/world/level/chunk/status/ChunkStep.java
+@@ -62,7 +62,12 @@ public final class ChunkStep implements ca.spottedleaf.moonrise.patches.chunk_sy
+     public CompletableFuture<ChunkAccess> apply(final WorldGenContext context, final StaticCache2D<GenerationChunkHolder> cache, final ChunkAccess chunk) {
+         if (chunk.getPersistedStatus().isBefore(this.targetStatus)) {
+             ProfiledDuration profiledDuration = JvmProfiler.INSTANCE.onChunkGenerate(chunk.getPos(), context.level().dimension(), this.targetStatus.getName());
+-            return this.task.doWork(context, this, cache, chunk).thenApply(newCenterChunk -> this.completeChunkGeneration(newCenterChunk, profiledDuration));
++            // Vertex start - time every chunk stage
++            final dev.vertex.engine.profiler.VertexProfiler.Span vertexSpan = dev.vertex.engine.profiler.VertexProfiler.begin();
++            final CompletableFuture<ChunkAccess> vertexWork = this.task.doWork(context, this, cache, chunk);
++            dev.vertex.engine.profiler.VertexProfiler.endStage(vertexSpan, vertexWork, this.targetStatus.getName());
++            return vertexWork.thenApply(newCenterChunk -> this.completeChunkGeneration(newCenterChunk, profiledDuration));
++            // Vertex end - time every chunk stage
+         } else {
+             return this.task.doWork(context, this, cache, chunk);
+         }

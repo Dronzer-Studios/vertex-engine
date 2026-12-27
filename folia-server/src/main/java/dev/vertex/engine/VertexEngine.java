@@ -9,6 +9,7 @@ import dev.vertex.engine.api.HookResult;
 import dev.vertex.engine.api.ModuleContext;
 import dev.vertex.engine.api.Vertex;
 import dev.vertex.engine.api.VertexModule;
+import dev.vertex.engine.profiler.VertexProfiler;
 import org.slf4j.Logger;
 
 import java.io.File;
@@ -84,6 +85,8 @@ public final class VertexEngine {
         if (instance != null) {
             return;
         }
+        VertexProfiler.boot(serverDirectory.toPath().resolve("vertex"));
+        Runtime.getRuntime().addShutdownHook(new Thread(VertexProfiler::shutdown, "Vertex Profiler shutdown"));
         if (VertexChunkTimings.enabled()) {
             LOGGER.info(TAG + "chunk generation timings are on (-Dvertex.timings). Numbers are"
                     + " measured at the chunk status boundary, so they are comparable across a"

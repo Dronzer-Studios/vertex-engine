@@ -127,31 +127,37 @@ index 705f6314d2550b0f1c8c5209dd65161d89cbfd7e..968e4eea88b897e53655fbbce6dc6a01
              if (paletteSize == 1) {
                  counts = new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>(1);
 diff --git a/net/minecraft/world/level/chunk/PalettedContainer.java b/net/minecraft/world/level/chunk/PalettedContainer.java
-index 26dbb9da7a7f50ec913b1226eff9e9ce6b4f3f12..2544326bcea005a98ffaa955afb34261a36d5239 100644
+index 26dbb9da7a7f50ec913b1226eff9e9ce6b4f3f12..a4209d566425f7e84b9b91bb01b9304f930cd84f 100644
 --- a/net/minecraft/world/level/chunk/PalettedContainer.java
 +++ b/net/minecraft/world/level/chunk/PalettedContainer.java
-@@ -344,6 +344,70 @@ public class PalettedContainer<T> implements PaletteResize<T>, PalettedContainer
+@@ -344,6 +344,84 @@ public class PalettedContainer<T> implements PaletteResize<T>, PalettedContainer
          return DataResult.success(new PalettedContainer<>(strategy, storedConfiguration, storage, palette, paletteEntries, defaultValue, presetValues)); // Paper - Anti-Xray - Add preset values
      }
  
-+    /** Whether every palette entry is used and the entries are numbered in the order they first appear. */
-+    private static boolean vertex$inFirstSeenOrder(final BitStorage storage, final int entries) {
++    /** Whether each of the first {@code entries} palette ids (at most 256) occurs in the storage. */
++    private static boolean vertex$usesEveryEntry(final BitStorage storage, final int entries) {
 +        final int bits = storage.getBits();
 +        final int perLong = 64 / bits;
 +        final long mask = (1L << bits) - 1L;
++        long seen0 = 0L, seen1 = 0L, seen2 = 0L, seen3 = 0L;
 +        int left = storage.getSize();
-+        int next = 0;
++        int missing = entries;
 +        for (long word : storage.getRaw()) {
 +            for (int i = Math.min(perLong, left); i > 0; --i) {
 +                final int id = (int)(word & mask);
 +                word >>>= bits;
-+                if (id >= next) {
-+                    if (id != next) {
-+                        return false;
-+                    }
-+                    if (++next == entries) {
-+                        return true;
-+                    }
++                if (id >= entries) {
++                    return false;
++                }
++                final long bit = 1L << id;
++                final long before = switch (id >> 6) {
++                    case 0 -> { final long old = seen0; seen0 |= bit; yield old; }
++                    case 1 -> { final long old = seen1; seen1 |= bit; yield old; }
++                    case 2 -> { final long old = seen2; seen2 |= bit; yield old; }
++                    default -> { final long old = seen3; seen3 |= bit; yield old; }
++                };
++                if ((before & bit) == 0L && --missing == 0) {
++                    return true;
 +                }
 +            }
 +            left -= perLong;
@@ -167,9 +173,17 @@ index 26dbb9da7a7f50ec913b1226eff9e9ce6b4f3f12..2544326bcea005a98ffaa955afb34261
 +        try {
 +            final BitStorage storage = this.data.storage;
 +            final int held = this.data.palette.getSize();
-+            if (held > 1 && held <= 256 && storage.getBits() == strategy.getConfigurationForPaletteSize(held).bitsInStorage()
-+                && vertex$inFirstSeenOrder(storage, held)) {
-+                // encoding it again would give the same palette and the same longs
++            if (held == 1) {
++                // one kind of block throughout: a palette of one and no data
++                final net.minecraft.nbt.ListTag only = new net.minecraft.nbt.ListTag();
++                only.add(toTag.apply(this.data.palette.valueFor(0)));
++                final net.minecraft.nbt.CompoundTag uniform = new net.minecraft.nbt.CompoundTag();
++                uniform.put("palette", only);
++                return uniform;
++            }
++            if (held <= 256 && storage.getBits() == strategy.getConfigurationForPaletteSize(held).bitsInStorage()
++                && vertex$usesEveryEntry(storage, held)) {
++                // nothing to leave out, so encoding it again could at most reorder the palette
 +                final net.minecraft.nbt.ListTag same = new net.minecraft.nbt.ListTag();
 +                for (int i = 0; i < held; ++i) {
 +                    same.add(toTag.apply(this.data.palette.valueFor(i)));
@@ -201,7 +215,7 @@ index 26dbb9da7a7f50ec913b1226eff9e9ce6b4f3f12..2544326bcea005a98ffaa955afb34261
      @Override
      public synchronized PalettedContainerRO.PackedData<T> pack(final Strategy<T> strategy) { // Paper - synchronize
          this.acquire();
-@@ -376,6 +440,22 @@ public class PalettedContainer<T> implements PaletteResize<T>, PalettedContainer
+@@ -376,6 +454,22 @@ public class PalettedContainer<T> implements PaletteResize<T>, PalettedContainer
          PaletteResize<T> dummyResizer = PaletteResize.noResizeExpected();
          int lastReadId = -1;
          int lastWrittenId = -1;

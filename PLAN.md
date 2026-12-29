@@ -23,8 +23,8 @@ back to it: no module, module threw, module refused the chunk.
 
 | Repo | Holds |
 | ---- | ----- |
-| `dronzer-tb/vertex` | the Folia fork, the engine, and `vertex-engine-api` |
-| `dronzer-tb/oxide` | Oxide, depending only on the published `vertex-engine-api` artifact |
+| `Dronzer-Studios/vertex-engine` | the Folia fork, the engine, and `vertex-engine-api` |
+| `Dronzer-Studios/oxide` | Oxide, depending only on the published `vertex-engine-api` artifact |
 
 Oxide never compiles against the fork or against Minecraft. `vertex-engine-api` is a plain Java
 subproject containing no Minecraft types:

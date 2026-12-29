@@ -1,96 +1,96 @@
-# Vertex Engine
+<p align="center"><img src="docs/banner.svg" alt="Vertex Engine: Folia, with places to plug in native modules" width="100%"></p>
 
-> High-performance regionised multithreaded Minecraft server platform based on Folia, featuring zero-copy native module SPI for sub-millisecond tick times and accelerated world generation.
+<p align="center">
+  <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-8fa3ff"></a>
+  <img alt="Minecraft 26.2" src="https://img.shields.io/badge/Minecraft-26.2-5fb59b">
+  <img alt="Java 25" src="https://img.shields.io/badge/Java-25-ffcf5c">
+  <a href="https://github.com/Dronzer-Studios/vertex-engine/actions/workflows/build.yml"><img alt="Build" src="https://github.com/Dronzer-Studios/vertex-engine/actions/workflows/build.yml/badge.svg"></a>
+</p>
 
-[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
-[![Folia Fork](https://img.shields.io/badge/Fork-Folia%2026.2-blueviolet.svg)]()
-[![Java](https://img.shields.io/badge/Java-22%2B%20Panama%20FFI-orange.svg)]()
-[![Powered by Oxide](https://img.shields.io/badge/Powered%20by-Oxide%20Rust-red.svg)](https://github.com/dronzer-tb/oxide)
+Vertex Engine is a [Folia](https://github.com/PaperMC/Folia) server that lets modules take over the heavy
+parts: generating terrain, lighting chunks and storing the world. A module is one jar in a folder. Take
+it out, and the server goes back to doing that job itself.
 
----
+Plugins made for Folia work as usual.
 
-## Overview
+## Modules
 
-Vertex Engine is an engine-level fork of [Folia](https://github.com/PaperMC/Folia) engineered for extreme performance, high player counts, and native FFI integration. While standard Bukkit and Paper plugins operate across high-level wrapper APIs, Vertex Engine exposes a zero-overhead native module SPI (`ChunkTarget`) that allows native libraries like [Oxide](https://github.com/dronzer-tb/oxide) to write directly into the server's internal chunk section buffers.
+| Module | What it takes over |
+|---|---|
+| [Oxide](https://github.com/Dronzer-Studios/oxide) | terrain and light, in Rust |
+| Neutron | world storage, in about half the space |
 
----
+## Getting started
 
-## Key Features
-
-- **Direct Memory Pointer Pipeline:** Bypasses intermediate Bukkit `ChunkDataImpl` copying. Rust engines write block states and 3D biomes simultaneously into `LevelChunkSection` palette buffers.
-- **Elimination of GC Churn:** Completely avoids millions of JVM object allocations during high-speed world generation and region ticking.
-- **Seamless Dual-Mode Compatibility:** Standard Folia and Paper plugins run untouched; native performance modules load transparently via `ServiceLoader`.
-- **Integrated Benchmark Performance:** Powers chunk pre-generation speeds exceeding **1,550+ Chunks Per Second (CPS)** on modern multi-core processors.
-
----
-
-## Architecture & Native Module Hook
-
-```
-                                +-----------------------------------+
-                                |        Folia Core Pipeline        |
-                                |     (ChunkStatusTasks#NOISE)      |
-                                +-----------------+-----------------+
-                                                  |
-                                       [VertexChunkBridge]
-                                                  |
-                                                  v
-                               +-------------------------------------+
-                               |     dev.vertex.engine.api           |
-                               |  - ChunkTarget (direct pointers)    |
-                               |  - ChunkGenerationHook (SPI)        |
-                               +------------------+------------------+
-                                                  |
-                                       [Java Panama FFI]
-                                                  |
-                                                  v
-                               +-------------------------------------+
-                               |          Oxide Native (Rust)        |
-                               |   - SIMD Noise Density Graphs       |
-                               |   - 6-Axis Multi-Noise Biomes       |
-                               |   - Aquifers & Cave Carvers         |
-                               +-------------------------------------+
-```
-
----
-
-## Building from Source
-
-### Prerequisites
-- JDK 21 or JDK 25 (`openjdk-25-jdk-headless`)
-- Git
-
-### Build Steps
 ```bash
-# Clone the repository
-git clone https://github.com/dronzer-tb/vertex-engine.git
+git clone https://github.com/Dronzer-Studios/vertex-engine.git
 cd vertex-engine
-
-# Apply all patches to the upstream base
 ./gradlew applyAllPatches
-
-# Compile and package the Paperclip server JAR
 ./gradlew :folia-server:createPaperclipJar
 ```
 
-The resulting server artifact will be generated at:
-`folia-server/build/libs/folia-paperclip-*-reobf.jar`
+You need JDK 25 and Git. The server jar appears in `folia-server/build/libs/`. Start it with native
+access, which modules written in Rust need:
 
----
+```bash
+java -Xms12G -Xmx12G --enable-native-access=ALL-UNNAMED -jar server.jar --nogui
+```
 
-## Running Native Modules
+Then put modules in `vertex/modules/` and restart. Each keeps its settings in `vertex/<module>/`.
 
-1. Place your server JAR into a directory and run standard startup parameters:
-   ```bash
-   java -Xms12G -Xmx12G --enable-native-access=ALL-UNNAMED -jar folia-paperclip.jar nogui
-   ```
-2. Place compatible engine modules (such as `Oxide.jar`) into the `vertex/modules/` directory.
-3. Configure module properties in `vertex/<module>/<module>.properties`.
+## How it works
 
----
+```mermaid
+flowchart TB
+    subgraph server[Folia]
+        gen[Chunk generation]
+        light[Light engine]
+        store[Region files]
+    end
+    gen <--> hook1[ChunkGenerationHook]
+    light <--> hook2[ChunkLighter]
+    store <--> hook3[RegionStore]
+    hook1 <--> oxide[Oxide]
+    hook2 <--> oxide
+    hook3 <--> neutron[Neutron]
+```
+
+- **Falling back:** when a module is missing, fails or turns a chunk down, the server generates or
+  lights that chunk itself.
+- **Storage is the exception:** if a world was stored by a module that is no longer installed, the
+  server refuses to start. It would find no chunks and generate everything again.
+- **Cheaper saving:** chunks take less work to save, with or without modules.
+- **Always-on profiler:** shows where tick and generation time goes, without another plugin.
+
+## Writing a module
+
+Implement `VertexModule`, name your class in
+`META-INF/services/dev.vertex.engine.api.VertexModule`, and register what you take over:
+
+```java
+public final class MyModule implements VertexModule {
+    @Override public String id() { return "mymodule"; }
+    @Override public String version() { return "1.0"; }
+
+    @Override
+    public void onEnable(ModuleContext context) {
+        context.registerChunkGeneration(new MyGenerator(), Set.of(ChunkStage.NOISE));
+    }
+}
+```
+
+| Hook | Takes over |
+|---|---|
+| `ChunkGenerationHook` | terrain, and any later stages you name |
+| `ChunkLighter` | the light of new chunks |
+| `RegionStore` | where region data is kept |
+
+The API has no Minecraft types in it. It is on GitHub Packages as `dev.vertex:vertex-engine-api`, or
+install it locally with `./gradlew :vertex-engine-api:publishToMavenLocal`. It is still changing, so
+expect to update modules along with the server.
 
 ## License
 
-This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See the [LICENSE](LICENSE) file for details.
-
-Built by **x00f8** (Dronzer Studios).
+[GPL-3.0](LICENSE), built on [Folia](https://github.com/PaperMC/Folia) and
+[Paper](https://github.com/PaperMC/Paper). Made by Dronzer Studios. Not affiliated with Mojang or
+Microsoft.

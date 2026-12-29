@@ -2,6 +2,7 @@ package dev.vertex.engine;
 
 import com.mojang.logging.LogUtils;
 import dev.vertex.engine.api.ChunkGenerationHook;
+import dev.vertex.engine.api.ChunkLighter;
 import dev.vertex.engine.api.ChunkRequest;
 import dev.vertex.engine.api.ChunkStage;
 import dev.vertex.engine.api.ChunkTarget;
@@ -152,6 +153,11 @@ public final class VertexEngine {
         }
     }
 
+    /** The chunk hook, or {@code null} while no module has registered one. */
+    ChunkGenerationHook chunkHook() {
+        return this.chunkHook;
+    }
+
     private void loadModules() {
         if (!Files.isDirectory(this.moduleDir)) {
             return;
@@ -206,6 +212,11 @@ public final class VertexEngine {
             // Visible to Bukkit plugins too, which load later under a different class loader
             // and need to know the server's own terrain generation is no longer running.
             Vertex.markChunkGenerationHooked();
+        }
+
+        @Override
+        public void registerChunkLighter(ChunkLighter lighter) {
+            VertexLight.register(lighter);
         }
 
         @Override

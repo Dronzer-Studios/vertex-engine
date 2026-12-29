@@ -18,6 +18,13 @@ public interface ModuleContext {
      */
     void registerChunkGeneration(ChunkGenerationHook hook, Set<ChunkStage> stages);
 
+    /**
+     * Registers what lights new chunks. A second registration is refused.
+     *
+     * @since 0.3.0
+     */
+    void registerChunkLighter(ChunkLighter lighter);
+
     /** {@code vertex/<id>/}, created on demand, for this module's config and data. */
     Path dataDirectory();
 }

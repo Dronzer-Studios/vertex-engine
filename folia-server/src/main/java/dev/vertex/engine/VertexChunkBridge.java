@@ -12,6 +12,9 @@ import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import org.slf4j.Logger;
 
 import java.util.EnumSet;
+import java.util.OptionalInt;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.LongAdder;
 
 /**
  * The single call site the fork patches into upstream worldgen.
@@ -53,20 +56,10 @@ public final class VertexChunkBridge {
     public static boolean generateChunk(final ServerLevel level, final ChunkGenerator generator,
                                         final ChunkAccess chunk) {
         VertexEngine engine = VertexEngine.get();
-        if (engine == null || !engine.hasChunkGeneration()) {
+        if (!generates(engine, generator)) {
             return false;
         }
-        // Flat and debug worlds are not noise terrain and a module has nothing to say about
-        // them; superflat in particular would silently become whatever the module generates.
-        if (!(generator instanceof NoiseBasedChunkGenerator)) {
-            return false;
-        }
-
-        ChunkRequest request = new ChunkRequest(
-                level.dimension().identifier().toString(),
-                level.getSeed(),
-                chunk.getPos().x(),
-                chunk.getPos().z());
+        ChunkRequest request = request(level, chunk);
 
         HookResult result;
         try {
@@ -83,9 +76,90 @@ public final class VertexChunkBridge {
             return false;
         }
 
+        finish(chunk);
+        return true;
+    }
+
+    /**
+     * Offers one chunk to the module for generation off this thread. {@code null} when it did not
+     * take it; otherwise completes with whether it generated the chunk, never exceptionally.
+     */
+    public static CompletableFuture<Boolean> generateChunkElsewhere(final ServerLevel level, final ChunkGenerator generator,
+                                                                    final ChunkAccess chunk) {
+        VertexEngine engine = VertexEngine.get();
+        if (!generates(engine, generator)) {
+            return null;
+        }
+        CompletableFuture<HookResult> result;
+        try {
+            result = engine.chunkHook().generateAsync(request(level, chunk), new ChunkAccessTarget(chunk, level.registryAccess()));
+        } catch (Throwable t) {
+            LOGGER.error("[VertexEngine] offering chunk " + chunk.getPos() + " for generation elsewhere failed", t);
+            return null;
+        }
+        if (result == null) {
+            return null;
+        }
+        return result.handle((done, error) -> {
+            if (error == null && done.status() == HookResult.Status.SUCCESS) {
+                finish(chunk);
+                return true;
+            }
+            if (error != null) {
+                LOGGER.error("[VertexEngine] generating chunk " + chunk.getPos() + " elsewhere failed -- falling back to vanilla", error);
+            }
+            return false;
+        });
+    }
+
+    /**
+     * Where the module's terrain is at one column, or empty to work it out from vanilla's noise.
+     * Asking the module is cheaper, and is right where its terrain is not quite vanilla's.
+     */
+    public static OptionalInt baseHeight(final ServerLevel level, final int x, final int z, final Heightmap.Types type) {
+        VertexEngine engine = VertexEngine.get();
+        if (engine == null || !engine.hasChunkGeneration()) {
+            return OptionalInt.empty();
+        }
+        boolean solidOnly = type == Heightmap.Types.OCEAN_FLOOR_WG || type == Heightmap.Types.OCEAN_FLOOR;
+        try {
+            return engine.chunkHook().baseHeight(level.dimension().identifier().toString(), level.getSeed(), x, z, solidOnly);
+        } catch (Throwable t) {
+            LOGGER.error("[VertexEngine] module threw answering a height at " + x + ", " + z, t);
+            return OptionalInt.empty();
+        }
+    }
+
+    private static final LongAdder HEIGHTS = new LongAdder();
+    private static final LongAdder WRONG_HEIGHTS = new LongAdder();
+
+    /** For {@code -Dvertex.heights.check=true}: counts where the module and vanilla's noise disagree. */
+    public static void checkHeight(final int module, final int vanilla, final int x, final int z, final Heightmap.Types type) {
+        HEIGHTS.increment();
+        if (module != vanilla) {
+            WRONG_HEIGHTS.increment();
+            if (WRONG_HEIGHTS.sum() <= 20) {
+                LOGGER.warn("[VertexEngine] {} height at {}, {}: module {}, vanilla {}", type, x, z, module, vanilla);
+            }
+        }
+        if (HEIGHTS.sum() % 100 == 0) {
+            LOGGER.info("[VertexEngine] height check: {} asked, {} differ", HEIGHTS.sum(), WRONG_HEIGHTS.sum());
+        }
+    }
+
+    // Flat and debug worlds are not noise terrain and a module has nothing to say about them;
+    // superflat in particular would silently become whatever the module generates.
+    private static boolean generates(final VertexEngine engine, final ChunkGenerator generator) {
+        return engine != null && engine.hasChunkGeneration() && generator instanceof NoiseBasedChunkGenerator;
+    }
+
+    private static ChunkRequest request(final ServerLevel level, final ChunkAccess chunk) {
+        return new ChunkRequest(level.dimension().identifier().toString(), level.getSeed(), chunk.getPos().x(), chunk.getPos().z());
+    }
+
+    private static void finish(final ChunkAccess chunk) {
         chunk.vertexGeneratedTerrain = true;
         Heightmap.primeHeightmaps(chunk, WORLDGEN_HEIGHTMAPS);
-        return true;
     }
 
     /**

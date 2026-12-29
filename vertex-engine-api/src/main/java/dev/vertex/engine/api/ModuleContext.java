@@ -25,6 +25,13 @@ public interface ModuleContext {
      */
     void registerChunkLighter(ChunkLighter lighter);
 
+    /**
+     * Registers what keeps region data. A second registration is refused.
+     *
+     * @since 0.4.0
+     */
+    void registerRegionStore(RegionStore store);
+
     /** {@code vertex/<id>/}, created on demand, for this module's config and data. */
     Path dataDirectory();
 }

@@ -8,6 +8,7 @@ import dev.vertex.engine.api.ChunkStage;
 import dev.vertex.engine.api.ChunkTarget;
 import dev.vertex.engine.api.HookResult;
 import dev.vertex.engine.api.ModuleContext;
+import dev.vertex.engine.api.RegionStore;
 import dev.vertex.engine.api.Vertex;
 import dev.vertex.engine.api.VertexModule;
 import dev.vertex.engine.profiler.VertexProfiler;
@@ -217,6 +218,11 @@ public final class VertexEngine {
         @Override
         public void registerChunkLighter(ChunkLighter lighter) {
             VertexLight.register(lighter);
+        }
+
+        @Override
+        public void registerRegionStore(RegionStore store) {
+            VertexRegions.register(this.module.id(), store);
         }
 
         @Override

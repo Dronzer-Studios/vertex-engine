@@ -1,0 +1,195 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vertex-build <build@localhost>
+Date: Tue, 29 Dec 2026 07:10:20 +0000
+Subject: [PATCH] Vertex region stores
+
+
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index be15a671e0b39b455cd5983f4b90f8f3022a2ebc..9d58ec65776f077ba1c575ab1385c3f8fe7831a6 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -1168,6 +1168,20 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+             ca.spottedleaf.moonrise.common.util.MoonriseCommon.haltExecutors();
+         }
+         // Paper end - rewrite chunk system
++        // Vertex start - region stores: worlds without loaded regions have not closed theirs
++        if (dev.vertex.engine.VertexRegions.active()) {
++            for (final ServerLevel world : this.getAllLevels()) {
++                for (final ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.RegionFileType type
++                    : ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.RegionFileType.values()) {
++                    try {
++                        ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.getControllerFor(world, type).getCache().close();
++                    } catch (final IOException ex) {
++                        LOGGER.error("Failed to close the {} regions of {}", type, world.dimension().identifier(), ex);
++                    }
++                }
++            }
++        }
++        // Vertex end - region stores
+         // Paper start - Improved watchdog support - move final shutdown items here
+         Util.shutdownExecutors();
+         this.onServerExit();
+diff --git a/net/minecraft/world/level/chunk/storage/RegionFile.java b/net/minecraft/world/level/chunk/storage/RegionFile.java
+index 3de7fd2b084c38e72d7a6bc416880a881f514ad3..8c247a5d30e6a0e21cd2fa4d9534d5214f65cd32 100644
+--- a/net/minecraft/world/level/chunk/storage/RegionFile.java
++++ b/net/minecraft/world/level/chunk/storage/RegionFile.java
+@@ -529,6 +529,20 @@ public class RegionFile implements AutoCloseable, ca.spottedleaf.moonrise.patche
+         }
+     }
+ 
++    // Vertex start - region stores
++    /** For a region kept by a {@link dev.vertex.engine.api.RegionStore}: opens no file. */
++    RegionFile(final RegionStorageInfo info, final Path path, final Path externalFileDir) {
++        this.info = info;
++        this.path = path;
++        this.version = RegionFileVersion.VERSION_NONE;
++        this.externalFileDir = externalFileDir;
++        this.canRecalcHeader = false;
++        this.offsets = this.header.asIntBuffer();
++        this.timestamps = this.offsets;
++        this.file = null;
++    }
++    // Vertex end - region stores
++
+     public Path getPath() {
+         return this.path;
+     }
+diff --git a/net/minecraft/world/level/chunk/storage/RegionFileStorage.java b/net/minecraft/world/level/chunk/storage/RegionFileStorage.java
+index 63b40c420030d935bb81a219fb33defe0946e21f..a8384d984d0098933bf4c14b62d6bfda19821c6f 100644
+--- a/net/minecraft/world/level/chunk/storage/RegionFileStorage.java
++++ b/net/minecraft/world/level/chunk/storage/RegionFileStorage.java
+@@ -115,6 +115,19 @@ public class RegionFileStorage implements AutoCloseable, ca.spottedleaf.moonrise
+ 
+         final Path regionPath = this.folder.resolve(getRegionFileName(chunkX, chunkZ));
+ 
++        // Vertex start - region stores
++        if (dev.vertex.engine.VertexRegions.active()) {
++            ret = VertexRegionFile.open(this.info, regionPath, this.folder, chunkX >> REGION_SHIFT, chunkZ >> REGION_SHIFT, false, this.sync);
++            if (ret == null) {
++                this.markNonExisting(key);
++                return null;
++            }
++            this.createRegionFile(key);
++            this.regionCache.putAndMoveToFirst(key, ret);
++            return ret;
++        }
++        // Vertex end - region stores
++
+         if (!java.nio.file.Files.exists(regionPath)) {
+             this.markNonExisting(key);
+             return null;
+@@ -267,6 +280,7 @@ public class RegionFileStorage implements AutoCloseable, ca.spottedleaf.moonrise
+     // Paper end - rewrite chunk system
+ 
+     public RegionFileStorage(final RegionStorageInfo info, final Path folder, final boolean sync) {
++        dev.vertex.engine.VertexRegions.check(folder); // Vertex - region stores
+         this.folder = folder;
+         this.sync = sync;
+         this.info = info;
+@@ -298,7 +312,11 @@ public class RegionFileStorage implements AutoCloseable, ca.spottedleaf.moonrise
+ 
+             FileUtil.createDirectoriesSafe(this.folder);
+ 
+-            ret = new RegionFile(this.info, regionPath, this.folder, this.sync);
++            // Vertex start - region stores
++            ret = dev.vertex.engine.VertexRegions.active()
++                ? VertexRegionFile.open(this.info, regionPath, this.folder, pos.x() >> REGION_SHIFT, pos.z() >> REGION_SHIFT, true, this.sync)
++                : new RegionFile(this.info, regionPath, this.folder, this.sync);
++            // Vertex end - region stores
+ 
+             this.regionCache.putAndMoveToFirst(key, ret);
+ 
+diff --git a/net/minecraft/world/level/chunk/storage/VertexRegionFile.java b/net/minecraft/world/level/chunk/storage/VertexRegionFile.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..2f3d0e8d4ee7cfc8072ea26366c513b0d0273428
+--- /dev/null
++++ b/net/minecraft/world/level/chunk/storage/VertexRegionFile.java
+@@ -0,0 +1,88 @@
++package net.minecraft.world.level.chunk.storage;
++
++import dev.vertex.engine.VertexRegions;
++import dev.vertex.engine.api.RegionStore;
++import java.io.ByteArrayInputStream;
++import java.io.DataInputStream;
++import java.io.IOException;
++import java.nio.ByteBuffer;
++import java.nio.file.Path;
++import net.minecraft.world.level.ChunkPos;
++import org.jspecify.annotations.Nullable;
++
++/** A region kept by a module's {@link RegionStore} instead of in an {@code .mca} file. */
++final class VertexRegionFile extends RegionFile {
++
++    /** What {@link RegionFile} puts before a chunk's data: its length and compression. */
++    private static final int CHUNK_HEADER = 5;
++
++    private final Path folder;
++    private final RegionStore.Region region;
++
++    private VertexRegionFile(final RegionStorageInfo info, final Path path, final Path folder, final RegionStore.Region region) {
++        super(info, path, folder);
++        this.folder = folder;
++        this.region = region;
++    }
++
++    static @Nullable VertexRegionFile open(final RegionStorageInfo info, final Path path, final Path folder, final int regionX, final int regionZ,
++                                           final boolean create, final boolean sync) throws IOException {
++        final RegionStore.Region region = VertexRegions.open(folder, regionX, regionZ, create, sync);
++        return region == null ? null : new VertexRegionFile(info, path, folder, region);
++    }
++
++    private static int index(final ChunkPos pos) {
++        return pos.getRegionLocalX() + pos.getRegionLocalZ() * 32;
++    }
++
++    @Override
++    boolean recalculateHeader() {
++        return false;
++    }
++
++    @Override
++    public @Nullable DataInputStream getChunkDataInputStream(final ChunkPos pos) throws IOException {
++        final ByteBuffer data = this.region.read(index(pos));
++        if (data == null) {
++            return null;
++        }
++        if (data.hasArray()) {
++            return new DataInputStream(new ByteArrayInputStream(data.array(), data.arrayOffset() + data.position(), data.remaining()));
++        }
++        final byte[] copy = new byte[data.remaining()];
++        data.get(copy);
++        return new DataInputStream(new ByteArrayInputStream(copy));
++    }
++
++    @Override
++    public boolean doesChunkExist(final ChunkPos pos) {
++        return this.region.has(index(pos));
++    }
++
++    @Override
++    public boolean hasChunk(final ChunkPos pos) {
++        return this.region.has(index(pos));
++    }
++
++    @Override
++    protected void write(final ChunkPos pos, final ByteBuffer data) throws IOException {
++        VertexRegions.mark(this.folder);
++        this.region.write(index(pos), data.slice(data.position() + CHUNK_HEADER, data.remaining() - CHUNK_HEADER));
++    }
++
++    @Override
++    public void clear(final ChunkPos pos) throws IOException {
++        VertexRegions.mark(this.folder);
++        this.region.clear(index(pos));
++    }
++
++    @Override
++    public void flush() throws IOException {
++        this.region.flush();
++    }
++
++    @Override
++    public void close() throws IOException {
++        this.region.close();
++    }
++}

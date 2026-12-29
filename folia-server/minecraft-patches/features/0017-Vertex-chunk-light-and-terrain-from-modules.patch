@@ -1,0 +1,192 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vertex-build <build@localhost>
+Date: Tue, 29 Dec 2026 07:10:20 +0000
+Subject: [PATCH] Vertex chunk light and terrain from modules
+
+
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/task/ChunkUpgradeGenericStatusTask.java b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/task/ChunkUpgradeGenericStatusTask.java
+index 78fd90e0aa4d84ab13de8c101c5d31596e9ba1f7..f5364c0e57bcfd242913b4284346ced818671065 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/task/ChunkUpgradeGenericStatusTask.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/task/ChunkUpgradeGenericStatusTask.java
+@@ -130,6 +130,15 @@ public final class ChunkUpgradeGenericStatusTask extends ChunkProgressionTask im
+             return;
+         }
+ 
++        // Vertex start - a chunk may be generated on another machine; do not hold a worker while it is
++        if (!completeFuture.isDone() && generation && this.toStatus == ChunkStatus.BIOMES) {
++            completeFuture.whenComplete((final ChunkAccess done, final Throwable throwable) -> {
++                this.complete(throwable == null ? done : null, throwable);
++            });
++            return;
++        }
++        // Vertex end - a chunk may be generated on another machine; do not hold a worker while it is
++
+         if (!completeFuture.isDone() && !((ChunkSystemChunkStatus)this.toStatus).moonrise$getWarnedAboutNoImmediateComplete().getAndSet(true)) {
+             LOGGER.warn("Future status not complete after scheduling: " + this.toStatus.toString() + ", generate: " + generation);
+         }
+diff --git a/ca/spottedleaf/moonrise/patches/starlight/light/SWMRNibbleArray.java b/ca/spottedleaf/moonrise/patches/starlight/light/SWMRNibbleArray.java
+index 5c7b3804cdbcb0a873a0d195325c2658760a8914..ea82d558510ca440b591131b7988e5c0f0aecba0 100644
+--- a/ca/spottedleaf/moonrise/patches/starlight/light/SWMRNibbleArray.java
++++ b/ca/spottedleaf/moonrise/patches/starlight/light/SWMRNibbleArray.java
+@@ -428,6 +428,26 @@ public final class SWMRNibbleArray {
+         this.storageUpdating[i] = (byte)((this.storageUpdating[i] & (0xF0 >>> shift)) | (value << shift));
+     }
+ 
++    // Vertex start - light new chunks in a module
++    // operation type: updating
++    public void vertex$read(final java.lang.foreign.MemorySegment to, final long offset) {
++        final byte[] bytes = this.storageUpdating;
++        if (bytes == null) {
++            to.asSlice(offset, ARRAY_SIZE).fill((byte)0);
++        } else {
++            java.lang.foreign.MemorySegment.copy(bytes, 0, to, java.lang.foreign.ValueLayout.JAVA_BYTE, offset, ARRAY_SIZE);
++        }
++    }
++
++    // operation type: updating
++    public void vertex$write(final java.lang.foreign.MemorySegment from, final long offset) {
++        if (!this.updatingDirty) {
++            this.swapUpdatingAndMarkDirty();
++        }
++        java.lang.foreign.MemorySegment.copy(from, java.lang.foreign.ValueLayout.JAVA_BYTE, offset, this.storageUpdating, 0, ARRAY_SIZE);
++    }
++    // Vertex end - light new chunks in a module
++
+     public static final class SaveState {
+ 
+         public final byte[] data;
+diff --git a/ca/spottedleaf/moonrise/patches/starlight/light/StarLightEngine.java b/ca/spottedleaf/moonrise/patches/starlight/light/StarLightEngine.java
+index 1b74af157a70867cf3a62ac8faf7e015dd2b7bac..f025ad39ff4b5e0a0bd3f00c2d3da5f3e859a8e7 100644
+--- a/ca/spottedleaf/moonrise/patches/starlight/light/StarLightEngine.java
++++ b/ca/spottedleaf/moonrise/patches/starlight/light/StarLightEngine.java
+@@ -898,6 +898,35 @@ public abstract class StarLightEngine {
+     // does not need to detect empty chunks itself (and it should do no handling for them either!)
+     protected abstract void lightChunk(final LightChunkGetter lightAccess, final ChunkAccess chunk, final boolean needsEdgeChecks);
+ 
++    // Vertex start - light new chunks in a module
++    // the caches must be set up and the emptiness changes handled, as for lightChunk
++    private boolean vertex$light(final LightChunkGetter lightAccess, final ChunkAccess chunk, final SWMRNibbleArray[] nibbles) {
++        if (!dev.vertex.engine.VertexLight.active()) {
++            return false;
++        }
++        final int chunkX = chunk.getPos().x();
++        final int chunkZ = chunk.getPos().z();
++        final LevelChunkSection[][] sections = new LevelChunkSection[9][];
++        final SWMRNibbleArray[][] light = new SWMRNibbleArray[9][];
++        for (int i = 0; i < 9; ++i) {
++            final ChunkAccess at = i == 4 ? chunk : this.getChunkInCache(chunkX + i % 3 - 1, chunkZ + i / 3 - 1);
++            if (at != null) {
++                sections[i] = at.getSections();
++                light[i] = i == 4 ? nibbles : this.getNibblesOnChunk(at);
++            }
++        }
++        if (!dev.vertex.engine.VertexLight.checking()) {
++            return dev.vertex.engine.VertexLight.light(this.skylightPropagator, sections, light);
++        }
++        final byte[][] expected = dev.vertex.engine.VertexLight.expect(this.skylightPropagator, sections, light);
++        this.lightChunk(lightAccess, chunk, true);
++        if (expected != null) {
++            dev.vertex.engine.VertexLight.compare(this.skylightPropagator, expected, light, chunkX, chunkZ);
++        }
++        return true;
++    }
++    // Vertex end - light new chunks in a module
++
+     public final void light(final LightChunkGetter lightAccess, final ChunkAccess chunk, final Boolean[] emptySections) {
+         final int chunkX = chunk.getPos().x();
+         final int chunkZ = chunk.getPos().z();
+@@ -915,7 +944,13 @@ public abstract class StarLightEngine {
+             if (ret != null) {
+                 this.setEmptinessMap(chunk, ret);
+             }
+-            this.lightChunk(lightAccess, chunk, true);
++            // Vertex start - light new chunks in a module
++            final long vertexBegunAt = dev.vertex.engine.VertexLight.begin();
++            if (!this.vertex$light(lightAccess, chunk, nibbles)) {
++                this.lightChunk(lightAccess, chunk, true);
++            }
++            dev.vertex.engine.VertexLight.end(vertexBegunAt);
++            // Vertex end - light new chunks in a module
+             this.setNibbles(chunk, nibbles);
+             this.updateVisible(lightAccess);
+         } finally {
+diff --git a/ca/spottedleaf/moonrise/patches/starlight/light/StarLightInterface.java b/ca/spottedleaf/moonrise/patches/starlight/light/StarLightInterface.java
+index ef896fd3cad9ad8b67f5048fab2cfe28559bdca5..ea279d608dcacfe502106c97bc46e7cee277d177 100644
+--- a/ca/spottedleaf/moonrise/patches/starlight/light/StarLightInterface.java
++++ b/ca/spottedleaf/moonrise/patches/starlight/light/StarLightInterface.java
+@@ -476,6 +476,7 @@ public final class StarLightInterface {
+                 blockEngine.light(this.lightAccess, chunk, emptySections);
+             }
+         } finally {
++            dev.vertex.engine.VertexLight.done(); // Vertex - light new chunks in a module
+             this.releaseSkyLightEngine(skyEngine);
+             this.releaseBlockLightEngine(blockEngine);
+         }
+diff --git a/net/minecraft/world/level/chunk/status/ChunkStatusTasks.java b/net/minecraft/world/level/chunk/status/ChunkStatusTasks.java
+index 5bda339db4014baa152bcc4984207a90b0fa3bcf..1af22faf6a4e562953558c7d119f081e0448385f 100644
+--- a/net/minecraft/world/level/chunk/status/ChunkStatusTasks.java
++++ b/net/minecraft/world/level/chunk/status/ChunkStatusTasks.java
+@@ -42,6 +42,7 @@ public class ChunkStatusTasks {
+     ) {
+         ServerLevel level = context.level();
+         if (level.worldGenSettings.options().generateStructures()) { // CraftBukkit
++            if (context.generator() instanceof net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator vertexNoise) vertexNoise.vertexLevel = level; // Vertex - ask the module for terrain heights
+             context.generator()
+                 .createStructures(
+                     level.registryAccess(),
+@@ -83,11 +84,22 @@ public class ChunkStatusTasks {
+         // full createBiomes pass -- recomputing exactly the climate samples the module was about
+         // to produce -- before the module ever ran. Generating here and letting NOISE, SURFACE
+         // and CARVERS read what was produced removes that duplicate outright.
++        final CompletableFuture<Boolean> vertexElsewhere = dev.vertex.engine.VertexChunkBridge.generateChunkElsewhere(level, context.generator(), chunk);
++        if (vertexElsewhere != null) {
++            return vertexElsewhere.thenCompose(done -> done ? CompletableFuture.completedFuture(chunk) : vertex$ownBiomes(context, step, chunks, chunk));
++        }
+         final long vertexBegunAt = dev.vertex.engine.VertexChunkTimings.begin();
+         if (dev.vertex.engine.VertexChunkBridge.generateChunk(level, context.generator(), chunk)) {
+             dev.vertex.engine.VertexChunkTimings.recordNoise(vertexBegunAt, true);
+             return CompletableFuture.completedFuture(chunk);
+         }
++        return vertex$ownBiomes(context, step, chunks, chunk);
++    }
++
++    private static CompletableFuture<ChunkAccess> vertex$ownBiomes(
++        final WorldGenContext context, final ChunkStep step, final StaticCache2D<GenerationChunkHolder> chunks, final ChunkAccess chunk
++    ) {
++        ServerLevel level = context.level();
+         // Vertex end - generate the whole chunk here, the earliest stage that needs any of it
+         WorldGenRegion region = new WorldGenRegion(level, chunks, step, chunk);
+         return context.generator()
+diff --git a/net/minecraft/world/level/levelgen/NoiseBasedChunkGenerator.java b/net/minecraft/world/level/levelgen/NoiseBasedChunkGenerator.java
+index 3f66d1144daf7139a91bfa35e2c288d88bbae38b..7b11a7f146501d3d7b23182a646cd26551d4c50f 100644
+--- a/net/minecraft/world/level/levelgen/NoiseBasedChunkGenerator.java
++++ b/net/minecraft/world/level/levelgen/NoiseBasedChunkGenerator.java
+@@ -48,6 +48,11 @@ import org.apache.commons.lang3.mutable.MutableObject;
+ import org.jspecify.annotations.Nullable;
+ 
+ public final class NoiseBasedChunkGenerator extends ChunkGenerator {
++    // Vertex start - ask the module for terrain heights
++    private static final boolean VERTEX_CHECK_HEIGHTS = Boolean.getBoolean("vertex.heights.check");
++    /** The level this generates, once it has placed structures: heights are asked for without one. */
++    public net.minecraft.server.level.@Nullable ServerLevel vertexLevel;
++    // Vertex end - ask the module for terrain heights
+     public static final MapCodec<NoiseBasedChunkGenerator> CODEC = RecordCodecBuilder.mapCodec(
+         i -> i.group(
+                 BiomeSource.CODEC.fieldOf("biome_source").forGetter(g -> g.biomeSource),
+@@ -116,6 +121,16 @@ public final class NoiseBasedChunkGenerator extends ChunkGenerator {
+ 
+     @Override
+     public int getBaseHeight(final int x, final int z, final Heightmap.Types type, final LevelHeightAccessor heightAccessor, final RandomState randomState) {
++        // Vertex start - ask the module for terrain heights
++        final net.minecraft.server.level.ServerLevel level = this.vertexLevel;
++        if (level != null && heightAccessor.getMinY() == level.getMinY() && heightAccessor.getHeight() == level.getHeight()) {
++            final OptionalInt height = dev.vertex.engine.VertexChunkBridge.baseHeight(level, x, z, type);
++            if (height.isPresent()) {
++                if (VERTEX_CHECK_HEIGHTS) dev.vertex.engine.VertexChunkBridge.checkHeight(height.getAsInt(), this.iterateNoiseColumn(heightAccessor, randomState, x, z, null, type.isOpaque()).orElse(heightAccessor.getMinY()), x, z, type);
++                return height.getAsInt();
++            }
++        }
++        // Vertex end - ask the module for terrain heights
+         return this.iterateNoiseColumn(heightAccessor, randomState, x, z, null, type.isOpaque()).orElse(heightAccessor.getMinY());
+     }
+ 

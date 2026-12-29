@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vertex-build <build@localhost>
+Date: Tue, 29 Dec 2026 21:52:08 +0000
+Subject: [PATCH] Vertex path search from modules
+
+
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index 9d58ec65776f077ba1c575ab1385c3f8fe7831a6..d20c1d165f709d0f75ca8c078b63cff43004aace 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -2481,6 +2481,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+                 WorldDataConfiguration newConfig = new WorldDataConfiguration(getSelectedPacks(this.packRepository, true), this.worldData.enabledFeatures());
+                 this.worldData.setDataConfiguration(newConfig);
+                 this.resources.managers.updateComponentsAndStaticRegistryTags();
++                net.minecraft.world.level.pathfinder.VertexPaths.tagsChanged(); // Vertex - path search from modules
+                 this.resources.managers.getRecipeManager().finalizeRecipeLoading(this.worldData.enabledFeatures());
+                 this.potionBrewing = this.potionBrewing.reload(this.worldData.enabledFeatures()); // Paper - Custom Potion Mixes
+                 if (Thread.currentThread() != this.serverThread) return; // Paper
+diff --git a/net/minecraft/world/level/PathNavigationRegion.java b/net/minecraft/world/level/PathNavigationRegion.java
+index 24e82cff2bc2908852bcd4f1367b54690a65e2da..82001b739e74e696d0faeed56d7076535d765202 100644
+--- a/net/minecraft/world/level/PathNavigationRegion.java
++++ b/net/minecraft/world/level/PathNavigationRegion.java
+@@ -74,6 +74,20 @@ public class PathNavigationRegion implements CollisionGetter {
+         }
+     }
+ 
++    // Vertex start - path search from modules
++    public int vertex$chunkX() {
++        return this.centerX;
++    }
++
++    public int vertex$chunkZ() {
++        return this.centerZ;
++    }
++
++    public ChunkAccess[][] vertex$chunks() {
++        return this.chunks;
++    }
++    // Vertex end - path search from modules
++
+     // Paper start - if loaded util
+     @Nullable
+     private ChunkAccess getChunkIfLoaded(int x, int z) {
+diff --git a/net/minecraft/world/level/chunk/LevelChunkSection.java b/net/minecraft/world/level/chunk/LevelChunkSection.java
+index 968e4eea88b897e53655fbbce6dc6a0176bcf8b6..d39e0d3c383767434dc54c7443d0c97343ed68a1 100644
+--- a/net/minecraft/world/level/chunk/LevelChunkSection.java
++++ b/net/minecraft/world/level/chunk/LevelChunkSection.java
+@@ -18,6 +18,8 @@ public class LevelChunkSection implements ca.spottedleaf.moonrise.patches.block_
+     private final PalettedContainer<BlockState> states;
+     private PalettedContainer<Holder<Biome>> biomes; // CraftBukkit - read/write
+ 
++    public net.minecraft.world.level.pathfinder.VertexPaths.@org.jspecify.annotations.Nullable Blocks vertexPathBlocks; // Vertex - path search from modules
++
+     // Paper start - block counting
+     private static final it.unimi.dsi.fastutil.shorts.ShortArrayList FULL_LIST = new it.unimi.dsi.fastutil.shorts.ShortArrayList(16*16*16);
+     static {
+@@ -166,6 +168,12 @@ public class LevelChunkSection implements ca.spottedleaf.moonrise.patches.block_
+         }
+ 
+         this.updateBlockCallback(sectionX, sectionY, sectionZ, state, previous); // Paper - block counting
++        // Vertex start - path search from modules
++        final net.minecraft.world.level.pathfinder.VertexPaths.Blocks vertexPathBlocks = this.vertexPathBlocks;
++        if (vertexPathBlocks != null && previous != state) {
++            vertexPathBlocks.set(sectionX, sectionY, sectionZ, state);
++        }
++        // Vertex end - path search from modules
+ 
+         return previous;
+     }
+diff --git a/net/minecraft/world/level/pathfinder/PathFinder.java b/net/minecraft/world/level/pathfinder/PathFinder.java
+index 253074a0a14115cd3d18aaae6fa5822cf32346c9..4502927432d6f3f2b6125fa6d9fca10816b7ca1d 100644
+--- a/net/minecraft/world/level/pathfinder/PathFinder.java
++++ b/net/minecraft/world/level/pathfinder/PathFinder.java
+@@ -48,6 +48,23 @@ public class PathFinder {
+         final int reachRange,
+         final float maxVisitedNodesMultiplier
+     ) {
++        // Vertex start - path search from modules
++        if (VertexPaths.active() && this.getClass() == PathFinder.class && this.nodeEvaluator.getClass() == WalkNodeEvaluator.class && !this.captureDebug.getAsBoolean()) {
++            return VertexPaths.find((WalkNodeEvaluator)this.nodeEvaluator, level, entity, targets, maxPathLength, reachRange, (int)(this.maxVisitedNodes * maxVisitedNodesMultiplier),
++                () -> this.vertex$findPath(level, entity, targets, maxPathLength, reachRange, maxVisitedNodesMultiplier));
++        }
++        return this.vertex$findPath(level, entity, targets, maxPathLength, reachRange, maxVisitedNodesMultiplier);
++    }
++
++    private @Nullable Path vertex$findPath(
++        final PathNavigationRegion level,
++        final Mob entity,
++        final Set<BlockPos> targets,
++        final float maxPathLength,
++        final int reachRange,
++        final float maxVisitedNodesMultiplier
++    ) {
++        // Vertex end - path search from modules
+         this.openSet.clear();
+         this.nodeEvaluator.prepare(level, entity);
+         Node from = this.nodeEvaluator.getStart();

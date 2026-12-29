@@ -8,7 +8,8 @@
 </p>
 
 Vertex Engine is a [Folia](https://github.com/PaperMC/Folia) server that lets modules take over the heavy
-parts: generating terrain, lighting chunks and storing the world. A module is one jar in a folder. Take
+parts: generating terrain, lighting chunks, storing the world, finding paths for mobs and keeping crowded
+regions fast. A module is one jar in a folder. Take
 it out, and the server goes back to doing that job itself.
 
 Plugins made for Folia work as usual.
@@ -19,6 +20,8 @@ Plugins made for Folia work as usual.
 |---|---|
 | [Oxide](https://github.com/Dronzer-Studios/oxide) | terrain and light, in Rust |
 | Neutron | world storage, in about half the space |
+| Proton | pathfinding for walking mobs, in Rust |
+| Boson | saving time on entities when a region falls behind |
 
 ## Getting started
 
@@ -46,13 +49,19 @@ flowchart TB
         gen[Chunk generation]
         light[Light engine]
         store[Region files]
+        paths[Mob pathfinding]
+        mobs[Entity ticking]
     end
     gen <--> hook1[ChunkGenerationHook]
     light <--> hook2[ChunkLighter]
     store <--> hook3[RegionStore]
+    paths <--> hook4[PathSearch]
+    mobs <--> hook5[EntityLimits]
     hook1 <--> oxide[Oxide]
     hook2 <--> oxide
     hook3 <--> neutron[Neutron]
+    hook4 <--> proton[Proton]
+    hook5 <--> boson[Boson]
 ```
 
 - **Falling back:** when a module is missing, fails or turns a chunk down, the server generates or

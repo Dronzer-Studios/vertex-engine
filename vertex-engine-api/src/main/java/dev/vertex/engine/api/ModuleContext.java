@@ -32,6 +32,20 @@ public interface ModuleContext {
      */
     void registerRegionStore(RegionStore store);
 
+    /**
+     * Registers what finds paths for walking mobs. A second registration is refused.
+     *
+     * @since 0.5.0
+     */
+    void registerPathSearch(PathSearch search);
+
+    /**
+     * Registers what decides how much regions save on entities. A second registration is refused.
+     *
+     * @since 0.5.0
+     */
+    void registerEntityLimits(EntityLimits limits);
+
     /** {@code vertex/<id>/}, created on demand, for this module's config and data. */
     Path dataDirectory();
 }

@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vertex-build <build@localhost>
+Date: Tue, 29 Dec 2026 21:52:08 +0000
+Subject: [PATCH] Vertex entity limits from modules
+
+
+diff --git a/io/papermc/paper/threadedregions/RegionizedWorldData.java b/io/papermc/paper/threadedregions/RegionizedWorldData.java
+index c8f13da82c55cc5c1fe1c922a87e3eccb1117937..244bcaa3c995604d4c5d6d61845903f06e300472 100644
+--- a/io/papermc/paper/threadedregions/RegionizedWorldData.java
++++ b/io/papermc/paper/threadedregions/RegionizedWorldData.java
+@@ -346,6 +346,13 @@ public final class RegionizedWorldData {
+     private final ReferenceList<Entity> allEntities = new ReferenceList<>(EMPTY_ENTITY_ARRAY);
+     private final ReferenceList<Entity> loadedEntities = new ReferenceList<>(EMPTY_ENTITY_ARRAY);
+     private final IteratorSafeOrderedReferenceSet<Entity> entityTickList = new IteratorSafeOrderedReferenceSet<>();
++    // Vertex start - entity limits from modules
++    public dev.vertex.engine.api.EntityLimits.@org.jspecify.annotations.Nullable Limits vertexLimits;
++
++    public int vertex$tickingEntities() {
++        return this.entityTickList.size();
++    }
++    // Vertex end - entity limits from modules
+     private final IteratorSafeOrderedReferenceSet<Mob> navigatingMobs = new IteratorSafeOrderedReferenceSet<>();
+     public ReferenceList<Entity> trackerEntities = new ReferenceList<>(EMPTY_ENTITY_ARRAY); // Moonrise - entity tracker
+     public boolean iteratingTrackerEntities;
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 1d3d5f5475df23ab45f6aaa6d627eae50d10eee6..7949e393a40e7229eb17b9c7cc5b94c1b708c9c3 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -913,6 +913,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+             foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.ACTIVATE_ENTITIES); try { // Folia - profiler
+             io.papermc.paper.entity.activation.ActivationRange.activateEntities(this); // Paper - EAR
+             } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.ACTIVATE_ENTITIES); } // Folia - profiler
++            dev.vertex.engine.VertexEntities.beforeTick(this, regionizedWorldData); // Vertex - entity limits from modules
+             foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.ENTITY_TICK); try { // Folia - profiler
+             regionizedWorldData // Folia - regionised ticking
+                 .forEachTickingEntity( // Folia - regionised ticking
+@@ -1490,7 +1491,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+         entity.totalEntityAge++; // Paper - age-like counter for all entities
+         profiler.push(entity.typeHolder()::getRegisteredName);
+         profiler.incrementCounter("tickNonPassenger");
+-        final boolean isActive = io.papermc.paper.entity.activation.ActivationRange.checkIfActive(entity); // Paper - EAR 2
++        final boolean isActive = io.papermc.paper.entity.activation.ActivationRange.checkIfActive(entity) && !dev.vertex.engine.VertexEntities.skips(entity, this.getCurrentWorldData()); // Paper - EAR 2 // Vertex - entity limits from modules
+         // Folia start - profiler
+         final int timerId = isActive ? entity.getType().tickTimerId : entity.getType().inactiveTickTimerId;
+         final ca.spottedleaf.leafprofiler.RegionizedProfiler.Handle foliaProfiler = io.papermc.paper.threadedregions.TickRegionScheduler.getProfiler();
+diff --git a/net/minecraft/world/entity/ExperienceOrb.java b/net/minecraft/world/entity/ExperienceOrb.java
+index 700c9c0d40dee1df6c97f7c63ad731f16bc5f3e7..18d95b077b0287d0fcc9b5c71e8f1c62534b6a8e 100644
+--- a/net/minecraft/world/entity/ExperienceOrb.java
++++ b/net/minecraft/world/entity/ExperienceOrb.java
+@@ -247,7 +247,7 @@ public class ExperienceOrb extends Entity {
+ 
+     private void scanForMerges() {
+         if (this.level() instanceof ServerLevel) {
+-            for (ExperienceOrb orb : this.level().getEntities(EntityTypeTest.forClass(ExperienceOrb.class), this.getBoundingBox().inflate(0.5), this::canMerge)) {
++            for (ExperienceOrb orb : this.level().getEntities(EntityTypeTest.forClass(ExperienceOrb.class), this.getBoundingBox().inflate(dev.vertex.engine.VertexEntities.orbReach(this.level(), 0.5)), this::canMerge)) {
+                 this.merge(orb);
+             }
+         }
+@@ -288,6 +288,11 @@ public class ExperienceOrb extends Entity {
+     }
+ 
+     private boolean canMerge(final ExperienceOrb orb) {
++        // Vertex start - entity limits from modules
++        if (dev.vertex.engine.VertexEntities.orbReach(this.level(), 0.0) > 0.0) {
++            return orb != this && !orb.isRemoved() && orb.getValue() == this.getValue();
++        }
++        // Vertex end - entity limits from modules
+         return orb != this && canMerge(orb, this.getId(), this.getValue());
+     }
+ 
+diff --git a/net/minecraft/world/entity/item/ItemEntity.java b/net/minecraft/world/entity/item/ItemEntity.java
+index 223793bea54a483fefc66caa7e07b29ab351c339..f82c148afd987b99dc5d202bd317c03343fb264a 100644
+--- a/net/minecraft/world/entity/item/ItemEntity.java
++++ b/net/minecraft/world/entity/item/ItemEntity.java
+@@ -255,7 +255,7 @@ public class ItemEntity extends Entity implements TraceableEntity {
+ 
+     private void mergeWithNeighbours() {
+         if (this.isMergable()) {
+-            double radius = this.level().spigotConfig.itemMerge; // Spigot
++            double radius = dev.vertex.engine.VertexEntities.itemReach(this.level(), this.level().spigotConfig.itemMerge); // Spigot // Vertex - entity limits from modules
+             for (ItemEntity entity : this.level()
+                 .getEntitiesOfClass(ItemEntity.class, this.getBoundingBox().inflate(radius, this.level().paperConfig().entities.behavior.onlyMergeItemsHorizontally ? 0 : radius - 0.5D, radius), other -> other != this && other.isMergable())) { // Spigot // Paper - configuration to only merge items horizontally
+                 if (entity.isMergable()) {

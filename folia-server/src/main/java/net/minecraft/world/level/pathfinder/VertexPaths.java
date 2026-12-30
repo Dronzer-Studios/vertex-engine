@@ -88,6 +88,11 @@ public final class VertexPaths {
         }
     }
 
+    /** Paths the module found, how long that took in all, and how many it left to the server. */
+    public static long[] counts() {
+        return new long[] {SEARCHED.sum(), NANOS.sum(), LEFT.sum()};
+    }
+
     static boolean active() {
         return search != null;
     }
@@ -101,7 +106,7 @@ public final class VertexPaths {
 
     static @Nullable Path find(final WalkNodeEvaluator evaluator, final PathNavigationRegion level, final Mob mob,
                                final Set<BlockPos> targets, final float maxLength, final int reach, final int maxVisited, final Supplier<@Nullable Path> vanilla) {
-        final long begun = TIME || CHECK ? System.nanoTime() : 0L;
+        final long begun = System.nanoTime();
         boolean found = false;
         Path path = null;
         try {
@@ -120,9 +125,6 @@ public final class VertexPaths {
                 LOGGER.error("[VertexEngine] too many of these; the server finds all paths from now on");
                 search = null;
             }
-        }
-        if (begun == 0L) {
-            return found ? path : vanilla.get();
         }
         final long done = System.nanoTime();
         if (!found) {
@@ -144,7 +146,7 @@ public final class VertexPaths {
             path = expected;
         }
         final long count = SEARCHED.sum();
-        if (count % REPORT_EVERY == 0) {
+        if ((TIME || CHECK) && count % REPORT_EVERY == 0) {
             LOGGER.info("[VertexEngine] {} paths, {} us each{}; {} left to the server", count, NANOS.sum() / count / 1000.0,
                 CHECK ? " against " + VANILLA_NANOS.sum() / count / 1000.0 + " us for the server, " + WRONG.sum() + " different" : "", LEFT.sum());
         }

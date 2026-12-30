@@ -7,6 +7,8 @@ import io.papermc.paper.threadedregions.RegionizedWorldData;
 import io.papermc.paper.threadedregions.ThreadedRegionizer;
 import io.papermc.paper.threadedregions.TickRegionScheduler;
 import io.papermc.paper.threadedregions.TickRegions;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
@@ -27,6 +29,9 @@ public final class VertexEntities {
     private static final double MAX_SPEED = 0.35 * 0.35;
 
     private static volatile @Nullable EntityLimits module;
+
+    /** How many ticks a mob near players takes part in one of, by region, with when that was decided. */
+    private static final Map<Long, long[]> SAVING = new ConcurrentHashMap<>();
 
     private VertexEntities() {
     }
@@ -53,6 +58,11 @@ public final class VertexEntities {
             data.vertexLimits = module.decide(
                 new EntityLimits.Load(level.dimension().identifier().toString(), millis, data.getLocalPlayers().size(), data.vertex$tickingEntities()), data.vertexLimits
             );
+            if (data.vertexLimits == null) {
+                SAVING.remove(region.id);
+            } else {
+                SAVING.put(region.id, new long[] {data.vertexLimits.every(), System.nanoTime()});
+            }
         } catch (final Throwable e) {
             LOGGER.error("[VertexEngine] a module failed to decide on entity limits; there are none from now on", e);
             data.vertexLimits = null;
@@ -84,7 +94,24 @@ public final class VertexEntities {
         if (nearest < limits.near() * limits.near()) {
             return false;
         }
-        return nearest < limits.far() * limits.far() ? mayWait : farMayWait;
+        final boolean skips = nearest < limits.far() * limits.far() ? mayWait : farMayWait;
+        if (skips) {
+            VertexStats.MOB_TICKS_SAVED.increment();
+        }
+        return skips;
+    }
+
+    /** 1 for a region where every mob ticks as always, otherwise how many ticks one near players waits for its turn. */
+    static int savingOf(final long region) {
+        final long[] saving = SAVING.get(region);
+        if (saving == null) {
+            return 1;
+        }
+        if (System.nanoTime() - saving[1] > 60_000_000_000L) {
+            SAVING.remove(region, saving); // Merged into another, or unloaded.
+            return 1;
+        }
+        return (int)saving[0];
     }
 
     private static boolean calm(final Mob mob) {

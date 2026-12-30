@@ -1,7 +1,9 @@
 package dev.vertex.engine.api;
 
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /** What a module is handed at enable time. The engine's own internals stay out of reach. */
 public interface ModuleContext {
@@ -45,6 +47,15 @@ public interface ModuleContext {
      * @since 0.5.0
      */
     void registerEntityLimits(EntityLimits limits);
+
+    /**
+     * Registers numbers the engine puts into {@code vertex/stats.json} once a second, for dashboards.
+     * Totals since the start are best for counts and times: the reader makes rates of them.
+     *
+     * @param stats called on a thread of the engine's own; has to be quick and safe from any thread
+     * @since 0.6.0
+     */
+    void registerStats(Supplier<? extends Map<String, ? extends Number>> stats);
 
     /** {@code vertex/<id>/}, created on demand, for this module's config and data. */
     Path dataDirectory();

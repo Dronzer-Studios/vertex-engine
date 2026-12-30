@@ -4,6 +4,7 @@ import dev.vertex.engine.api.RegionStore;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -58,7 +59,64 @@ public final class VertexRegions {
 
     public static RegionStore.Region open(Path folder, int regionX, int regionZ, boolean create, boolean sync)
             throws IOException {
-        return store.open(folder, regionX, regionZ, create, sync);
+        RegionStore.Region region = store.open(folder, regionX, regionZ, create, sync);
+        return region == null ? null : new Counted(region);
+    }
+
+    /** Counts and times what goes through, for {@link VertexStats}. */
+    private record Counted(RegionStore.Region region) implements RegionStore.Region {
+
+        @Override
+        public boolean has(int chunk) {
+            return region.has(chunk);
+        }
+
+        @Override
+        public ByteBuffer read(int chunk) throws IOException {
+            long begun = System.nanoTime();
+            try {
+                ByteBuffer data = region.read(chunk);
+                if (data != null) {
+                    VertexStats.READS.increment();
+                    VertexStats.READ_BYTES.add(data.remaining());
+                    VertexStats.READ_NANOS.add(System.nanoTime() - begun);
+                }
+                return data;
+            } catch (IOException | RuntimeException e) {
+                VertexStats.STORE_ERRORS.increment();
+                throw e;
+            }
+        }
+
+        @Override
+        public void write(int chunk, ByteBuffer nbt) throws IOException {
+            long begun = System.nanoTime();
+            int length = nbt.remaining();
+            try {
+                region.write(chunk, nbt);
+            } catch (IOException | RuntimeException e) {
+                VertexStats.STORE_ERRORS.increment();
+                throw e;
+            }
+            VertexStats.WRITES.increment();
+            VertexStats.WRITE_BYTES.add(length);
+            VertexStats.WRITE_NANOS.add(System.nanoTime() - begun);
+        }
+
+        @Override
+        public void clear(int chunk) throws IOException {
+            region.clear(chunk);
+        }
+
+        @Override
+        public void flush() throws IOException {
+            region.flush();
+        }
+
+        @Override
+        public void close() throws IOException {
+            region.close();
+        }
     }
 
     /** Marks {@code folder} as the store's. Has to be on disk before the first write to it. */

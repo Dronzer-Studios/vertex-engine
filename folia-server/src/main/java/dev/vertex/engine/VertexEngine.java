@@ -24,9 +24,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.EnumSet;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 /**
@@ -123,6 +125,7 @@ public final class VertexEngine {
         VertexEngine engine = new VertexEngine(serverDirectory.toPath().resolve("vertex").resolve("modules"));
         engine.loadModules();
         instance = engine;
+        VertexStats.start(serverDirectory.toPath().resolve("vertex"), List.copyOf(engine.modules));
 
         if (engine.modules.isEmpty()) {
             // Nothing installed: stay quiet and behave as stock Folia. One line, so an operator
@@ -235,6 +238,11 @@ public final class VertexEngine {
         @Override
         public void registerEntityLimits(EntityLimits limits) {
             VertexEntities.register(limits);
+        }
+
+        @Override
+        public void registerStats(Supplier<? extends Map<String, ? extends Number>> stats) {
+            VertexStats.register(this.module.id(), stats);
         }
 
         @Override

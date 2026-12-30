@@ -16,8 +16,8 @@ public interface EntityLimits {
     Limits decide(Load load, Limits before);
 
     /**
-     * How many more threads may help the region find places for mobs to spawn. What spawns, and how
-     * much, is the same with any number.
+     * How many more threads may help the region find places for mobs to spawn and work out what players
+     * are told about entities. What spawns, and how much, is the same with any number.
      *
      * @since 0.6.0
      */

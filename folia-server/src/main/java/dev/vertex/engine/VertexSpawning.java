@@ -3,12 +3,9 @@ package dev.vertex.engine;
 import com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent;
 import com.mojang.logging.LogUtils;
 import io.papermc.paper.threadedregions.RegionizedWorldData;
-import io.papermc.paper.threadedregions.TickRegionScheduler;
 import java.util.List;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
-import java.util.concurrent.locks.LockSupport;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.MobCategory;
@@ -36,11 +33,6 @@ public final class VertexSpawning {
     private static final boolean CHECK = Boolean.getBoolean("vertex.spawns.check");
     /** Chunks a thread takes at a time: few, as the region waits for the slowest. */
     private static final int BATCH = 8;
-    private static final int MOST_HELPERS = Math.max(0, Runtime.getRuntime().availableProcessors() - 1);
-    private static final int CLOSED = 1 << 30;
-
-    private static final LinkedBlockingQueue<Round> ROUNDS = new LinkedBlockingQueue<>();
-    private static int helpers;
 
     static final LongAdder CHUNKS = new LongAdder();
     static final LongAdder FOUND = new LongAdder();
@@ -64,15 +56,8 @@ public final class VertexSpawning {
         }
         final long begun = System.nanoTime();
         final Round round = new Round(level, chunks, categories, data);
-        final int wanted = Math.min(Math.min(data.vertexHelpers, MOST_HELPERS), chunks.size() / (4 * BATCH));
-        if (wanted > 0) {
-            startHelpers(wanted);
-            for (int i = 0; i < wanted; i++) {
-                ROUNDS.add(round);
-            }
-        }
-        round.work(false);
-        round.close();
+        final int wanted = Math.min(data.vertexHelpers, chunks.size() / (4 * BATCH));
+        VertexShare.run(data, wanted, round::work);
         if (CHECK) {
             round.check();
         }
@@ -92,31 +77,6 @@ public final class VertexSpawning {
         return true;
     }
 
-    private static synchronized void startHelpers(final int wanted) {
-        while (helpers < wanted) {
-            final Thread thread = TickRegionScheduler.vertex$helper(() -> {
-                while (true) {
-                    try {
-                        final Round round = ROUNDS.take();
-                        if (round.enter()) {
-                            try {
-                                TickRegionScheduler.vertex$lend(round.region, round.data);
-                                round.work(true);
-                            } finally {
-                                TickRegionScheduler.vertex$lend(null, null);
-                                round.leave();
-                            }
-                        }
-                    } catch (final Throwable e) {
-                        LOGGER.error("[VertexEngine] a spawn helper failed", e);
-                    }
-                }
-            }, "Vertex spawn helper #" + helpers++);
-            thread.setDaemon(true);
-            thread.start();
-        }
-    }
-
     /** One tick's search in one region. */
     public static final class Round {
 
@@ -127,14 +87,10 @@ public final class VertexSpawning {
         /** For each chunk, a bit for each category that found a place, or could not tell. */
         private final int[] places;
         private final long seed;
-        private final RegionizedWorldData data;
-        private final io.papermc.paper.threadedregions.ThreadedRegionizer.ThreadedRegion<io.papermc.paper.threadedregions.TickRegions.TickRegionData, io.papermc.paper.threadedregions.TickRegions.TickRegionSectionData> region;
         /** x, y and z of every player who is not a spectator. */
         private final double[] players;
 
         private final AtomicInteger next = new AtomicInteger();
-        private final AtomicInteger inside = new AtomicInteger();
-        private volatile Thread waiting;
 
         private Round(final ServerLevel level, final List<LevelChunk> chunks, final List<MobCategory> categories, final RegionizedWorldData data) {
             this.level = level;
@@ -147,8 +103,6 @@ public final class VertexSpawning {
             }
             this.places = new int[this.chunks.length];
             this.seed = level.getRandom().nextLong();
-            this.data = data;
-            this.region = TickRegionScheduler.getCurrentRegion();
             final List<ServerPlayer> all = data.getLocalPlayers();
             final double[] positions = new double[all.size() * 3];
             int n = 0;
@@ -227,35 +181,6 @@ public final class VertexSpawning {
                 if (again != this.places[i]) {
                     WRONG.increment();
                     LOGGER.error("[VertexEngine] spawn search differs in chunk {}: {} and {}", this.chunks[i].getPos(), this.places[i], again);
-                }
-            }
-        }
-
-        private boolean enter() {
-            for (int now; ((now = this.inside.get()) & CLOSED) == 0; ) {
-                if (this.inside.compareAndSet(now, now + 1)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        private void leave() {
-            if (this.inside.decrementAndGet() == CLOSED) {
-                LockSupport.unpark(this.waiting);
-            }
-        }
-
-        /** Lets no more helpers in and returns once the others have left. */
-        private void close() {
-            this.waiting = Thread.currentThread();
-            if (this.inside.getAndAdd(CLOSED) != 0) {
-                for (int spins = 0; this.inside.get() != CLOSED; spins++) {
-                    if (spins < 2000) {
-                        Thread.onSpinWait();
-                    } else {
-                        LockSupport.parkNanos(this, 100_000L);
-                    }
                 }
             }
         }

@@ -71,6 +71,10 @@ final class FlightAnalysis implements AutoCloseable {
             this.stream.enable("jdk.ExecutionSample").withPeriod(Duration.ofMillis(20));
             this.onEvent("jdk.ExecutionSample", this::sample);
         }
+        // The server counts every packet for these, by the text of the player's address.
+        this.stream.disable("minecraft.PacketSent");
+        this.stream.disable("minecraft.PacketReceived");
+        this.stream.disable("minecraft.NetworkSummary");
         this.stream.enable("jdk.GCPhasePause").withoutThreshold();
         this.stream.enable("jdk.JavaMonitorEnter").withThreshold(BLOCKED);
         this.stream.enable("jdk.FileRead").withThreshold(BLOCKED);

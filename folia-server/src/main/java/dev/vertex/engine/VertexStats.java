@@ -122,6 +122,9 @@ public final class VertexStats {
             .append("},\"spawns\":{\"chunks\":").append(VertexSpawning.CHUNKS.sum()).append(",\"byHelpers\":").append(VertexSpawning.BY_HELPERS.sum())
             .append(",\"found\":").append(VertexSpawning.FOUND.sum()).append(",\"nanos\":").append(VertexSpawning.NANOS.sum())
             .append(",\"checked\":").append(VertexSpawning.CHECKED.sum()).append(",\"wrong\":").append(VertexSpawning.WRONG.sum())
+            .append("},\"tracker\":{\"entities\":").append(VertexTracker.ENTITIES.sum()).append(",\"byHelpers\":").append(VertexTracker.BY_HELPERS.sum())
+            .append(",\"left\":").append(VertexTracker.LEFT.sum()).append(",\"packets\":").append(VertexTracker.PACKETS.sum())
+            .append(",\"nanos\":").append(VertexTracker.NANOS.sum())
             .append("},\"mobTicksSaved\":").append(MOB_TICKS_SAVED.sum());
         final MinecraftServer server = MinecraftServer.getServer();
         if (server != null && server.getPlayerList() != null) {

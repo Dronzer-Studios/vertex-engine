@@ -1,0 +1,350 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vertex-build <build@localhost>
+Date: Wed, 30 Dec 2026 18:52:08 +0000
+Subject: [PATCH] Vertex share the entity tracker among threads
+
+
+diff --git a/net/minecraft/network/Connection.java b/net/minecraft/network/Connection.java
+index c3922310ef1fce26eca60793b75bcb480683778a..36fb5d79ecb031cb82fcb2cbb963d78bc06cd373 100644
+--- a/net/minecraft/network/Connection.java
++++ b/net/minecraft/network/Connection.java
+@@ -450,6 +450,13 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+             final boolean hasExtraPackets = extraPackets != null && !extraPackets.isEmpty();
+             if (!hasExtraPackets) {
+                 this.pendingActions.add(new PacketSendAction(packet, listener, flush));
++                // Vertex start - hand packets over together
++                // Whoever suspended flushing calls flushChannel() at the end of the tick, which sends what is held here.
++                if (!flush && VERTEX_HOLD && ++this.vertex$held < 128) {
++                    return;
++                }
++                this.vertex$held = 0;
++                // Vertex end - hand packets over together
+             } else {
+                 final java.util.List<PacketSendAction> actions = new java.util.ArrayList<>(1 + extraPackets.size());
+                 actions.add(new PacketSendAction(packet, null, false)); // Delay the future listener until the end of the extra packets
+@@ -519,6 +526,48 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+     }
+     // Paper end - Add netty task scheduling helper
+ 
++    // Vertex start - hand packets over together
++    private static final boolean VERTEX_HOLD = !"stock".equals(System.getProperty("vertex.sends"));
++    private int vertex$held; // Only a hint, so it does not matter that several threads may count.
++
++    /** Sends what these lists have for the player with this number. */
++    public void vertex$send(final dev.vertex.engine.VertexTracker.Log[] logs, final int slot) {
++        if (!this.isConnected()) {
++            return;
++        }
++        this.pendingActions.add(new WrappedConsumer(connection -> connection.channel.eventLoop().execute(() -> {
++            for (final dev.vertex.engine.VertexTracker.Log log : logs) {
++                for (int i = 0, len = log.size(); i < len; ++i) {
++                    final Packet<?> packet = log.get(i, slot);
++                    if (packet != null) {
++                        connection.sentPackets++;
++                        connection.doSendPacket(packet, null, false);
++                    }
++                }
++            }
++        })));
++        this.flushQueue();
++    }
++
++    private void vertex$sendAll(final java.util.List<PacketSendAction> actions) {
++        if (actions.size() == 1) {
++            actions.get(0).accept(this);
++            return;
++        }
++        this.sentPackets += actions.size();
++        final Runnable send = () -> {
++            for (final PacketSendAction action : actions) {
++                this.doSendPacket(action.packet, action.listener, action.flush);
++            }
++        };
++        if (this.channel.eventLoop().inEventLoop()) {
++            send.run();
++        } else {
++            this.channel.eventLoop().execute(send);
++        }
++    }
++    // Vertex end - hand packets over together
++
+     private void sendPacket(final Packet<?> packet, final @Nullable ChannelFutureListener listener, final boolean flush) {
+         this.sentPackets++;
+         if (this.channel.eventLoop().inEventLoop()) {
+@@ -613,11 +662,25 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+                 ca.spottedleaf.concurrentutil.collection.MultiThreadedQueue<WrappedConsumer> queue =
+                     (ca.spottedleaf.concurrentutil.collection.MultiThreadedQueue<WrappedConsumer>)this.pendingActions;
+                 WrappedConsumer holder;
++                java.util.List<PacketSendAction> together = null; // Vertex - hand packets over together
+                 for (;;) {
+                     // synchronise so that queue clears appear atomic
+                     synchronized (queue) {
+                         holder = queue.pollIf(Connection::canWrite);
+                     }
++                    // Vertex start - hand packets over together
++                    if (holder instanceof PacketSendAction action) {
++                        if (together == null) {
++                            together = new java.util.ArrayList<>(4);
++                        }
++                        together.add(action);
++                        continue;
++                    }
++                    if (together != null) {
++                        this.vertex$sendAll(together);
++                        together = null;
++                    }
++                    // Vertex end - hand packets over together
+                     if (holder == null) {
+                         break;
+                     }
+@@ -1101,10 +1164,18 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+ 
+     private static final class PacketSendAction extends WrappedConsumer {
+         private final Packet<?> packet;
++        // Vertex start - hand packets over together
++        private final @Nullable ChannelFutureListener listener;
++        private final boolean flush;
++        // Vertex end - hand packets over together
+ 
+         private PacketSendAction(final Packet<?> packet, @Nullable final ChannelFutureListener channelFutureListener, final boolean flush) {
+             super(connection -> connection.sendPacket(packet, channelFutureListener, flush));
+             this.packet = packet;
++            // Vertex start - hand packets over together
++            this.listener = channelFutureListener;
++            this.flush = flush;
++            // Vertex end - hand packets over together
+         }
+     }
+     // Paper end - Optimize network
+diff --git a/net/minecraft/network/PacketEncoder.java b/net/minecraft/network/PacketEncoder.java
+index 27316db9eb78660c6f54e1d1ea4dc7d584c7bb55..05b546b4e549abc11f5293b5468a07981aa133fc 100644
+--- a/net/minecraft/network/PacketEncoder.java
++++ b/net/minecraft/network/PacketEncoder.java
+@@ -24,7 +24,18 @@ public class PacketEncoder<T extends PacketListener> extends MessageToByteEncode
+ 
+         try {
+             ADVENTURE_LOCALE.set(ctx.channel().attr(io.papermc.paper.adventure.PaperAdventure.LOCALE_ATTRIBUTE).get()); // Paper - adventure; set player's locale
+-            this.protocolInfo.codec().encode(output, packet);
++            // Vertex start - encode once for all players
++            final int start = output.writerIndex();
++            final byte[] encoded = packet instanceof dev.vertex.engine.SharedPacket shared ? shared.vertex$encoded() : null;
++            if (encoded != null) {
++                output.writeBytes(encoded);
++            } else {
++                this.protocolInfo.codec().encode(output, packet);
++                if (packet instanceof dev.vertex.engine.SharedPacket shared) {
++                    shared.vertex$encoded(output, start);
++                }
++            }
++            // Vertex end - encode once for all players
+             int writtenBytes = output.readableBytes();
+             if (LOGGER.isDebugEnabled()) {
+                 LOGGER.debug(
+diff --git a/net/minecraft/network/protocol/game/ClientboundMoveEntityPacket.java b/net/minecraft/network/protocol/game/ClientboundMoveEntityPacket.java
+index e01db54392a072f7ea5da9a07f45bf567ad46c51..7199a057c1a8e73ad1d48e698c8ed023664226a6 100644
+--- a/net/minecraft/network/protocol/game/ClientboundMoveEntityPacket.java
++++ b/net/minecraft/network/protocol/game/ClientboundMoveEntityPacket.java
+@@ -9,7 +9,7 @@ import net.minecraft.world.entity.Entity;
+ import net.minecraft.world.level.Level;
+ import org.jspecify.annotations.Nullable;
+ 
+-public abstract class ClientboundMoveEntityPacket implements Packet<ClientGamePacketListener> {
++public abstract class ClientboundMoveEntityPacket extends dev.vertex.engine.SharedPacket implements Packet<ClientGamePacketListener> {
+     protected final int entityId;
+     protected final short xa;
+     protected final short ya;
+diff --git a/net/minecraft/network/protocol/game/ClientboundRotateHeadPacket.java b/net/minecraft/network/protocol/game/ClientboundRotateHeadPacket.java
+index f324a42371a143bcfe922d980786ee7365bd575a..6b20c9fef1766c7c6b4ed39844251bf8e3788e87 100644
+--- a/net/minecraft/network/protocol/game/ClientboundRotateHeadPacket.java
++++ b/net/minecraft/network/protocol/game/ClientboundRotateHeadPacket.java
+@@ -9,7 +9,7 @@ import net.minecraft.world.entity.Entity;
+ import net.minecraft.world.level.Level;
+ import org.jspecify.annotations.Nullable;
+ 
+-public class ClientboundRotateHeadPacket implements Packet<ClientGamePacketListener> {
++public class ClientboundRotateHeadPacket extends dev.vertex.engine.SharedPacket implements Packet<ClientGamePacketListener> {
+     public static final StreamCodec<FriendlyByteBuf, ClientboundRotateHeadPacket> STREAM_CODEC = Packet.codec(
+         ClientboundRotateHeadPacket::write, ClientboundRotateHeadPacket::new
+     );
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index e9307ef10502856378d7831fb7800dd77230130c..a8cef4f91c227f17309fbc65d1281cd551ca2e69 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1065,6 +1065,17 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         worldData.iteratingTrackerEntities = false; // Folia - region threading
+     }
+ 
++    // Vertex start - entity tracker on several threads
++    public static void vertex$track(final ca.spottedleaf.moonrise.common.misc.NearbyPlayers nearbyPlayers, final Entity entity) {
++        final ChunkMap.TrackedEntity tracker = ((ca.spottedleaf.moonrise.patches.entity_tracker.EntityTrackerEntity)entity).moonrise$getTrackedEntity();
++        if (tracker == null) {
++            return;
++        }
++        tracker.moonrise$tick(nearbyPlayers.getChunk(entity.chunkPosition())); // Folia - region threading
++        tracker.vertex$send(null);
++    }
++    // Vertex end - entity tracker on several threads
++
+     private void newTrackerTick() {
+         // Folia start - profiler
+         final ca.spottedleaf.leafprofiler.RegionizedProfiler.Handle profiler = io.papermc.paper.threadedregions.TickRegionScheduler.getProfiler();
+@@ -1078,18 +1089,14 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         try {
+             final ca.spottedleaf.moonrise.common.list.ReferenceList<net.minecraft.world.entity.Entity> trackerEntities = worldData.trackerEntities; // Folia - region threading
+             final Entity[] trackerEntitiesRaw = trackerEntities.getRawDataUnchecked();
+-            for (int i = 0, len = totalEntities = trackerEntities.size(); i < len; ++i) { // Folia - region profiler
+-                final Entity entity = trackerEntitiesRaw[i];
+-                final ChunkMap.TrackedEntity tracker = ((ca.spottedleaf.moonrise.patches.entity_tracker.EntityTrackerEntity)entity).moonrise$getTrackedEntity();
+-                if (tracker == null) {
+-                    continue;
+-                }
+-                ((ca.spottedleaf.moonrise.patches.entity_tracker.EntityTrackerTrackedEntity)tracker).moonrise$tick(nearbyPlayers.getChunk(entity.chunkPosition())); // Folia - region threading
+-                if (((ca.spottedleaf.moonrise.patches.entity_tracker.EntityTrackerTrackedEntity)tracker).moonrise$hasPlayers()
+-                    || ((ca.spottedleaf.moonrise.patches.chunk_system.entity.ChunkSystemEntity)entity).moonrise$getChunkStatus().isOrAfter(FullChunkStatus.ENTITY_TICKING)) {
+-                    tracker.serverEntity.sendChanges();
++            // Vertex start - entity tracker on several threads
++            totalEntities = trackerEntities.size();
++            if (!dev.vertex.engine.VertexTracker.tick(nearbyPlayers, worldData, trackerEntitiesRaw, totalEntities)) {
++                for (int i = 0; i < totalEntities; ++i) {
++                    vertex$track(nearbyPlayers, trackerEntitiesRaw[i]);
+                 }
+             }
++            // Vertex end - entity tracker on several threads
+         } finally {
+             worldData.iteratingTrackerEntities = false; // Folia - region threading
+         }
+@@ -1324,6 +1331,12 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+ 
+         @Override
+         public void sendToTrackingPlayers(final Packet<? super ClientGamePacketListener> packet) {
++            // Vertex start - entity tracker on several threads
++            if (this.vertex$log != null) {
++                this.vertex$log.add(packet);
++                return;
++            }
++            // Vertex end - entity tracker on several threads
+             for (ServerPlayerConnection connection : this.seenBy) {
+                 connection.send(packet);
+             }
+@@ -1339,6 +1352,12 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+ 
+         @Override
+         public void sendToTrackingPlayersFiltered(final Packet<? super ClientGamePacketListener> packet, final Predicate<ServerPlayer> targetPredicate) {
++            // Vertex start - entity tracker on several threads
++            if (this.vertex$log != null) {
++                this.vertex$log.add(packet, this.seenBy, targetPredicate);
++                return;
++            }
++            // Vertex end - entity tracker on several threads
+             for (ServerPlayerConnection connection : this.seenBy) {
+                 if (targetPredicate.test(connection.getPlayer())) {
+                     connection.send(packet);
+@@ -1362,9 +1381,52 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             }
+         }
+ 
+-        public void updatePlayer(final ServerPlayer player) {
+-            org.spigotmc.AsyncCatcher.catchOp("player tracker update"); // Spigot
+-            if (player != this.entity) {
++        // Vertex start - entity tracker on several threads
++        private dev.vertex.engine.VertexTracker.@Nullable Log vertex$log;
++
++        /** Tells players what changed, or writes it down for them. */
++        public void vertex$send(final dev.vertex.engine.VertexTracker.@Nullable Log log) {
++            if (this.moonrise$hasPlayers()
++                || ((ca.spottedleaf.moonrise.patches.chunk_system.entity.ChunkSystemEntity)this.entity).moonrise$getChunkStatus().isOrAfter(FullChunkStatus.ENTITY_TICKING)) {
++                this.vertex$log = log;
++                try {
++                    this.serverEntity.sendChanges();
++                } finally {
++                    this.vertex$log = null;
++                }
++            }
++        }
++
++        /** Whether nobody starts or stops seeing the entity. If so, this does all that {@link #moonrise$tick} would. */
++        public boolean vertex$settled(final ca.spottedleaf.moonrise.common.misc.NearbyPlayers.@Nullable TrackedChunk chunk) {
++            final ca.spottedleaf.moonrise.common.list.ReferenceList<ServerPlayer> players = chunk == null ? null : chunk.getPlayers(ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.VIEW_DISTANCE);
++            if (players == null) {
++                if (!this.seenBy.isEmpty()) {
++                    return false;
++                }
++                this.lastChunkUpdate = -1L;
++                this.lastTrackedChunk = null;
++                return true;
++            }
++            final ServerPlayer[] playersRaw = players.getRawDataUnchecked();
++            int seen = 0;
++            for (int i = 0, len = players.size(); i < len; ++i) {
++                final ServerPlayer player = playersRaw[i];
++                final boolean sees = this.seenBy.contains(player.connection);
++                if (this.vertex$visible(player) != sees) {
++                    return false;
++                }
++                seen += sees ? 1 : 0;
++            }
++            if (seen != this.seenBy.size()) {
++                return false;
++            }
++            this.lastChunkUpdate = chunk.getUpdateCount();
++            this.lastTrackedChunk = chunk;
++            return true;
++        }
++
++        private boolean vertex$visible(final ServerPlayer player) {
+                 // Paper start - remove allocation of Vec3D here
+                 // Vec3 deltaToPlayer = player.position().subtract(this.entity.position());
+                 double deltaToPlayerX = player.getX() - this.entity.getX();
+@@ -1397,7 +1459,14 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                     visibleToPlayer = false;
+                 }
+                 // CraftBukkit end
+-                if (visibleToPlayer) {
++                return visibleToPlayer;
++        }
++
++        public void updatePlayer(final ServerPlayer player) {
++            org.spigotmc.AsyncCatcher.catchOp("player tracker update"); // Spigot
++            if (player != this.entity) {
++                if (this.vertex$visible(player)) {
++                // Vertex end - entity tracker on several threads
+                     if (this.seenBy.add(player.connection)) {
+                         // Paper start - entity tracking events
+                         if (io.papermc.paper.event.player.PlayerTrackEntityEvent.getHandlerList().getRegisteredListeners().length == 0 || new io.papermc.paper.event.player.PlayerTrackEntityEvent(player.getBukkitEntity(), this.entity.getBukkitEntity()).callEvent()) {
+diff --git a/net/minecraft/server/network/ServerGamePacketListenerImpl.java b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+index c86b1fd5e200c478d178be32791b6e8c960d47e2..35f0ddc7caf1b0c117361f36543ff033beee3d97 100644
+--- a/net/minecraft/server/network/ServerGamePacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+@@ -269,6 +269,10 @@ public class ServerGamePacketListenerImpl
+     private static final Component INVALID_COMMAND_SIGNATURE = Component.translatable("chat.disabled.invalid_command_signature").withStyle(ChatFormatting.RED);
+     private static final int MAX_COMMAND_SUGGESTIONS = 1000;
+     public ServerPlayer player;
++    // Vertex start - entity tracker on several threads
++    public int vertex$slot;
++    public @Nullable Object vertex$round;
++    // Vertex end - entity tracker on several threads
+     public final PlayerChunkSender chunkSender;
+     private int tickCount;
+     private int ackBlockChangesUpTo = -1;
+diff --git a/net/minecraft/world/entity/EntitySelector.java b/net/minecraft/world/entity/EntitySelector.java
+index a3c13e421768f5e1a703b5b1167fa1c912b6f126..513e3214f626498718fa444ab0ff04ae1f55c5f8 100644
+--- a/net/minecraft/world/entity/EntitySelector.java
++++ b/net/minecraft/world/entity/EntitySelector.java
+@@ -45,11 +45,16 @@ public final class EntitySelector {
+     public static Predicate<Entity> pushableBy(final Entity entity) {
+         Team ownTeam = entity.getTeam();
+         Team.CollisionRule ownCollisionRule = ownTeam == null ? Team.CollisionRule.ALWAYS : ownTeam.getCollisionRule();
++        // Vertex start - ask each mob once whether it can be pushed
++        // LivingEntity#canCollideWithBukkit asks isPushable() itself, which looks up the block the mob stands in.
++        final net.minecraft.world.entity.LivingEntity own = entity instanceof net.minecraft.world.entity.LivingEntity living ? living : null;
++        final boolean ownPushable = own != null && own.isPushable();
++        // Vertex end - ask each mob once whether it can be pushed
+         return ownCollisionRule == Team.CollisionRule.NEVER
+             ? Predicates.alwaysFalse()
+             : NO_SPECTATORS.and(
+                 input -> {
+-                    if (!input.isPushable() || !input.canCollideWithBukkit(entity) || !entity.canCollideWithBukkit(input)) { // CraftBukkit - collidable API // Paper - Climbing should not bypass cramming gamerule
++                    if (!(input instanceof net.minecraft.world.entity.LivingEntity) && !input.isPushable() || !input.canCollideWithBukkit(entity) || !(own == null ? entity.canCollideWithBukkit(input) : ownPushable && own.collides != own.collidableExemptions.contains(input.getUUID()))) { // Vertex - ask each mob once // CraftBukkit - collidable API // Paper - Climbing should not bypass cramming gamerule
+                         return false;
+                     }
+ 

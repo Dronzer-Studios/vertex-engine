@@ -22,6 +22,7 @@ Plugins made for Folia work as usual.
 | Neutron | world storage, in about half the space |
 | Proton | pathfinding for walking mobs, in Rust |
 | Boron | saving time on entities when a region falls behind |
+| Overforge | nothing: it draws a web map of the server's worlds |
 
 ## Getting started
 
@@ -93,6 +94,8 @@ public final class MyModule implements VertexModule {
 | `ChunkGenerationHook` | terrain, and any later stages you name |
 | `ChunkLighter` | the light of new chunks |
 | `RegionStore` | where region data is kept |
+| `PathSearch` | finding paths for walking mobs |
+| `EntityLimits` | how often mobs act, and how far items merge, in slow regions |
 
 The API has no Minecraft types in it. It is on GitHub Packages as `dev.vertex:vertex-engine-api`, or
 install it locally with `./gradlew :vertex-engine-api:publishToMavenLocal`. It is still changing, so

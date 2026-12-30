@@ -25,8 +25,8 @@ public final class VertexEntities {
 
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final int ASK_EVERY = 20;
-    /** Blocks a tick, squared. Faster ones were pushed or slide, and must not stop in mid motion. */
-    private static final double MAX_SPEED = 0.35 * 0.35;
+    /** Blocks a tick, squared. Anything faster is seen to move, and would be seen to stop and start. */
+    private static final double MAX_SPEED = 0.01 * 0.01;
 
     private static volatile @Nullable EntityLimits module;
 
@@ -55,9 +55,9 @@ public final class VertexEntities {
         }
         final double millis = region.getData().getRegionSchedulingHandle().getTickReport5s(System.nanoTime()).timePerTickData().segmentAll().average() / 1.0E6;
         try {
-            data.vertexLimits = module.decide(
-                new EntityLimits.Load(level.dimension().identifier().toString(), millis, data.getLocalPlayers().size(), data.vertex$tickingEntities()), data.vertexLimits
-            );
+            final EntityLimits.Load load = new EntityLimits.Load(level.dimension().identifier().toString(), millis, data.getLocalPlayers().size(), data.vertex$tickingEntities());
+            data.vertexLimits = module.decide(load, data.vertexLimits);
+            data.vertexHelpers = module.helpers(load);
             if (data.vertexLimits == null) {
                 SAVING.remove(region.id);
             } else {
@@ -66,6 +66,7 @@ public final class VertexEntities {
         } catch (final Throwable e) {
             LOGGER.error("[VertexEngine] a module failed to decide on entity limits; there are none from now on", e);
             data.vertexLimits = null;
+            data.vertexHelpers = 0;
             VertexEntities.module = null;
         }
     }
@@ -117,7 +118,7 @@ public final class VertexEntities {
     private static boolean calm(final Mob mob) {
         return mob.onGround() && mob.hurtTime == 0 && mob.isAlive() && mob.getTarget() == null && mob.getRemainingFireTicks() <= 0
             && !mob.isInWater() && !mob.isInLava() && !mob.isVehicle() && !mob.isPassenger() && !mob.isLeashed() && mob.portalProcess == null
-            && !mob.isNoAi() && mob.tickCount > 100 && mob.getDeltaMovement().horizontalDistanceSqr() < MAX_SPEED;
+            && !mob.isNoAi() && mob.tickCount > 100 && mob.getNavigation().isDone() && mob.getDeltaMovement().horizontalDistanceSqr() < MAX_SPEED;
     }
 
     private static EntityLimits.@Nullable Limits of(final Level level) {

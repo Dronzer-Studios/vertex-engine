@@ -16,6 +16,16 @@ public interface EntityLimits {
     Limits decide(Load load, Limits before);
 
     /**
+     * How many more threads may help the region find places for mobs to spawn. What spawns, and how
+     * much, is the same with any number.
+     *
+     * @since 0.6.0
+     */
+    default int helpers(Load load) {
+        return 0;
+    }
+
+    /**
      * @param tickMillis how long the region's ticks took over the last five seconds, on average
      * @param players    players in the region
      * @param entities   entities in the region that tick
@@ -26,7 +36,7 @@ public interface EntityLimits {
     /**
      * Mobs closer to a player than {@code near} blocks tick as always. Those up to {@code far} do so
      * every {@code every} ticks, those beyond every {@code farEvery}, and stand still in between. Mobs
-     * that fall, swim, burn, are hurt, have a target, are led or carry someone are left alone.
+     * that walk, fall, swim, burn, are hurt, have a target, are led or carry someone are left alone.
      *
      * @param state     for the module's own use, to find again in {@code before}
      * @param itemReach how far a dropped item looks for others to merge with, in blocks

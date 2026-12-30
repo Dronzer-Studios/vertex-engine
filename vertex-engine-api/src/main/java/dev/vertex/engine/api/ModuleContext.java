@@ -49,6 +49,13 @@ public interface ModuleContext {
     void registerEntityLimits(EntityLimits limits);
 
     /**
+     * Registers where redstone goes by the official server's rules. A second registration is refused.
+     *
+     * @since 0.7.0
+     */
+    void registerRedstoneRules(RedstoneRules rules);
+
+    /**
      * Registers numbers the engine puts into {@code vertex/stats.json} once a second, for dashboards.
      * Totals since the start are best for counts and times: the reader makes rates of them.
      *

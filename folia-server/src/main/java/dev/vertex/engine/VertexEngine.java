@@ -10,6 +10,7 @@ import dev.vertex.engine.api.EntityLimits;
 import dev.vertex.engine.api.HookResult;
 import dev.vertex.engine.api.ModuleContext;
 import dev.vertex.engine.api.PathSearch;
+import dev.vertex.engine.api.RedstoneRules;
 import dev.vertex.engine.api.RegionStore;
 import dev.vertex.engine.api.Vertex;
 import dev.vertex.engine.api.VertexModule;
@@ -238,6 +239,11 @@ public final class VertexEngine {
         @Override
         public void registerEntityLimits(EntityLimits limits) {
             VertexEntities.register(limits);
+        }
+
+        @Override
+        public void registerRedstoneRules(RedstoneRules rules) {
+            VertexRedstone.register(rules);
         }
 
         @Override

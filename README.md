@@ -21,7 +21,7 @@ Plugins made for Folia work as usual.
 | [Oxide](https://github.com/Dronzer-Studios/oxide) | terrain and light, in Rust |
 | Neutron | world storage, in about half the space |
 | Proton | pathfinding for walking mobs, in Rust |
-| Boson | saving time on entities when a region falls behind |
+| Boron | saving time on entities when a region falls behind |
 
 ## Getting started
 
@@ -61,7 +61,7 @@ flowchart TB
     hook2 <--> oxide
     hook3 <--> neutron[Neutron]
     hook4 <--> proton[Proton]
-    hook5 <--> boson[Boson]
+    hook5 <--> boron[Boron]
 ```
 
 - **Falling back:** when a module is missing, fails or turns a chunk down, the server generates or

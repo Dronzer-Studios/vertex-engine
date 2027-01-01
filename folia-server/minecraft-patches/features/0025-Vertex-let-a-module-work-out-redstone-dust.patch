@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vertex-build <build@localhost>
+Date: Fri, 1 Jan 2027 04:15:39 +0000
+Subject: [PATCH] Vertex let a module work out redstone dust
+
+
+diff --git a/io/papermc/paper/threadedregions/RegionizedWorldData.java b/io/papermc/paper/threadedregions/RegionizedWorldData.java
+index 6c23fbf9b7cb518265cf1d576c3661592d12b5c6..fd7b20f532d9e9aa62b7d08b953ff0c454996578 100644
+--- a/io/papermc/paper/threadedregions/RegionizedWorldData.java
++++ b/io/papermc/paper/threadedregions/RegionizedWorldData.java
+@@ -75,6 +75,7 @@ public final class RegionizedWorldData {
+     public static final RegionizedData.RegioniserCallback<RegionizedWorldData> REGION_CALLBACK = new RegionizedData.RegioniserCallback<>() {
+         @Override
+         public void merge(final RegionizedWorldData from, final RegionizedWorldData into, final long fromTickOffset) {
++            into.vertex$dust.forget(); // VertexEngine
+             // connections
+             for (final Connection conn : from.connections) {
+                 into.connections.add(conn);
+@@ -160,6 +161,7 @@ public final class RegionizedWorldData {
+         public void split(final RegionizedWorldData from, final int chunkToRegionShift,
+                           final Long2ReferenceOpenHashMap<RegionizedWorldData> regionToData,
+                           final ReferenceOpenHashSet<RegionizedWorldData> dataSet) {
++            dataSet.forEach(data -> data.vertex$dust.forget()); // VertexEngine
+             // connections
+             for (final Connection conn : from.connections) {
+                 final ServerPlayer player = conn.getPlayer();
+@@ -417,6 +419,7 @@ public final class RegionizedWorldData {
+     @VisibleForDebug
+     public NaturalSpawner.SpawnState lastSpawnState;
+     public boolean shouldSignal = true;
++    public final net.minecraft.world.level.redstone.VertexDust vertex$dust; // VertexEngine
+     public final Map<ServerExplosion.CacheKey, Float> explosionDensityCache = new HashMap<>(64, 0.25f);
+     public final PathTypeCache pathTypesByPosCache = new PathTypeCache();
+     public final List<LevelChunk> temporaryChunkTickList = new java.util.ArrayList<>();
+@@ -455,6 +458,7 @@ public final class RegionizedWorldData {
+         this.blockLevelTicks = new LevelTicks<>(world::isPositionTickingWithEntitiesLoaded, world, true);
+         this.fluidLevelTicks = new LevelTicks<>(world::isPositionTickingWithEntitiesLoaded, world, false);
+         this.neighborUpdater = new CollectingNeighborUpdater(world, world.neighbourUpdateMax);
++        this.vertex$dust = new net.minecraft.world.level.redstone.VertexDust(world, this); // VertexEngine
+         this.nearbyPlayers = new NearbyPlayers(world);
+         this.wireHandler = new alternate.current.wire.WireHandler(world);
+         this.turbo = new io.papermc.paper.redstone.RedstoneWireTurbo((RedStoneWireBlock)Blocks.REDSTONE_WIRE);
+diff --git a/net/minecraft/world/level/block/RedStoneWireBlock.java b/net/minecraft/world/level/block/RedStoneWireBlock.java
+index 957c45b39e9d6f74fb9791ecd121b0e2bd6bc732..392002d29f7c69163540b9898e7ae6b4a2fa3513 100644
+--- a/net/minecraft/world/level/block/RedStoneWireBlock.java
++++ b/net/minecraft/world/level/block/RedStoneWireBlock.java
+@@ -420,6 +420,7 @@ public class RedStoneWireBlock extends Block {
+             } else
+                 // Paper end - optimize redstone (Alternate Current)
+             if (block != this || !useExperimentalEvaluator(level)) {
++                if (level.getCurrentWorldData().vertex$dust.update(pos, state)) return; // VertexEngine
+                 if (state.canSurvive(level, pos)) {
+                     this.updateSurroundingRedstone(level, pos, state, orientation, false); // Paper - Optimize redstone (Eigencraft)
+                 } else {
+diff --git a/net/minecraft/world/level/chunk/LevelChunk.java b/net/minecraft/world/level/chunk/LevelChunk.java
+index 64e0c4a60a74cd33f2b99f34fa2a419abf3a0c02..a03b881f6099c539e33c52b9fe989ad57d481fe9 100644
+--- a/net/minecraft/world/level/chunk/LevelChunk.java
++++ b/net/minecraft/world/level/chunk/LevelChunk.java
+@@ -383,6 +383,7 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
+         if (oldState == state) {
+             return null;
+         }
++        if (net.minecraft.world.level.redstone.VertexDust.active()) this.level.getCurrentWorldData().vertex$dust.changed(pos, oldState, state); // VertexEngine
+ 
+         Block newBlock = state.getBlock();
+         this.heightmaps.get(Heightmap.Types.MOTION_BLOCKING).update(localX, y, localZ, state);
+diff --git a/net/minecraft/world/level/redstone/CollectingNeighborUpdater.java b/net/minecraft/world/level/redstone/CollectingNeighborUpdater.java
+index 16a0a789b930ec4fb92a03bc8f25e98053f0773a..52678c3d8e1a30fa74628e4ae86e99c3a430f26f 100644
+--- a/net/minecraft/world/level/redstone/CollectingNeighborUpdater.java
++++ b/net/minecraft/world/level/redstone/CollectingNeighborUpdater.java
+@@ -85,9 +85,35 @@ public class CollectingNeighborUpdater implements NeighborUpdater {
+         }
+     }
+ 
++    // VertexEngine start
++    /** Whether an update is running, and nothing waits that it caused. */
++    boolean vertex$within() {
++        return this.count > 0 && this.addedThisLayer.isEmpty();
++    }
++
++    /** Runs what was added within the running update, and all that follows. */
++    void vertex$finish(final int depth) {
++        this.runUpdates(depth);
++    }
++
++    int vertex$depth() {
++        return this.stack.size();
++    }
++
++    // VertexEngine end
++
+     private void runUpdates() {
+         try {
+-            while (!this.stack.isEmpty() || !this.addedThisLayer.isEmpty()) {
++            this.runUpdates(0); // VertexEngine
++        } finally {
++            this.stack.clear();
++            this.addedThisLayer.clear();
++            this.count = 0;
++        }
++    }
++
++    private void runUpdates(final int depth) { // VertexEngine
++            while (this.stack.size() > depth || !this.addedThisLayer.isEmpty()) { // VertexEngine
+                 for (int i = this.addedThisLayer.size() - 1; i >= 0; i--) {
+                     this.stack.push(this.addedThisLayer.get(i));
+                 }
+@@ -105,11 +131,6 @@ public class CollectingNeighborUpdater implements NeighborUpdater {
+                     }
+                 }
+             }
+-        } finally {
+-            this.stack.clear();
+-            this.addedThisLayer.clear();
+-            this.count = 0;
+-        }
+     }
+ 
+     private record FullNeighborUpdate(BlockState state, BlockPos pos, Block block, @Nullable Orientation orientation, boolean movedByPiston)
+diff --git a/net/minecraft/world/level/redstone/NeighborUpdater.java b/net/minecraft/world/level/redstone/NeighborUpdater.java
+index 041ed95948ff6bb4cf3610ce4522a6ba105b6812..7b3386244ce37e69a1ad3fc667846b9f399beedf 100644
+--- a/net/minecraft/world/level/redstone/NeighborUpdater.java
++++ b/net/minecraft/world/level/redstone/NeighborUpdater.java
+@@ -74,12 +74,14 @@ public interface NeighborUpdater {
+         // Paper end - Add source block to BlockPhysicsEvent
+         try {
+             // CraftBukkit start
++            if (org.bukkit.event.block.BlockPhysicsEvent.getHandlerList().getRegisteredListeners().length > 0) { // VertexEngine
+             org.bukkit.event.block.BlockPhysicsEvent event = new org.bukkit.event.block.BlockPhysicsEvent(org.bukkit.craftbukkit.block.CraftBlock.at(level, pos), state.asBlockData(), org.bukkit.craftbukkit.block.CraftBlock.at(level, sourcePos)); // Paper - Add source block to BlockPhysicsEvent
+             level.getCraftServer().getPluginManager().callEvent(event);
+ 
+             if (event.isCancelled()) {
+                 return;
+             }
++            } // VertexEngine
+             // CraftBukkit end
+             state.handleNeighborChanged(level, pos, changedBlock, orientation, movedByPiston);
+             // Spigot start

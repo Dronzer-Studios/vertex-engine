@@ -9,6 +9,7 @@ import dev.vertex.engine.api.ChunkTarget;
 import dev.vertex.engine.api.EntityLimits;
 import dev.vertex.engine.api.HookResult;
 import dev.vertex.engine.api.ModuleContext;
+import dev.vertex.engine.api.DustSearch;
 import dev.vertex.engine.api.PathSearch;
 import dev.vertex.engine.api.RedstoneRules;
 import dev.vertex.engine.api.RegionStore;
@@ -244,6 +245,11 @@ public final class VertexEngine {
         @Override
         public void registerRedstoneRules(RedstoneRules rules) {
             VertexRedstone.register(rules);
+        }
+
+        @Override
+        public void registerDustSearch(DustSearch search) {
+            net.minecraft.world.level.redstone.VertexDust.register(search);
         }
 
         @Override

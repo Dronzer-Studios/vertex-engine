@@ -56,6 +56,13 @@ public interface ModuleContext {
     void registerRedstoneRules(RedstoneRules rules);
 
     /**
+     * Registers what works out the power of redstone dust. A second registration is refused.
+     *
+     * @since 0.8.0
+     */
+    void registerDustSearch(DustSearch search);
+
+    /**
      * Registers numbers the engine puts into {@code vertex/stats.json} once a second, for dashboards.
      * Totals since the start are best for counts and times: the reader makes rates of them.
      *

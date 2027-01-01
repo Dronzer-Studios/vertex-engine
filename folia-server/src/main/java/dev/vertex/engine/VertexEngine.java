@@ -6,10 +6,10 @@ import dev.vertex.engine.api.ChunkLighter;
 import dev.vertex.engine.api.ChunkRequest;
 import dev.vertex.engine.api.ChunkStage;
 import dev.vertex.engine.api.ChunkTarget;
+import dev.vertex.engine.api.Circuits;
 import dev.vertex.engine.api.EntityLimits;
 import dev.vertex.engine.api.HookResult;
 import dev.vertex.engine.api.ModuleContext;
-import dev.vertex.engine.api.DustSearch;
 import dev.vertex.engine.api.PathSearch;
 import dev.vertex.engine.api.RedstoneRules;
 import dev.vertex.engine.api.RegionStore;
@@ -248,8 +248,8 @@ public final class VertexEngine {
         }
 
         @Override
-        public void registerDustSearch(DustSearch search) {
-            net.minecraft.world.level.redstone.VertexDust.register(search);
+        public void registerCircuits(Circuits circuits) {
+            net.minecraft.world.level.redstone.VertexCircuits.register(circuits);
         }
 
         @Override

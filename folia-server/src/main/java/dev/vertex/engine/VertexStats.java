@@ -114,9 +114,9 @@ public final class VertexStats {
             between = ",";
         }
         final long[] paths = VertexPaths.counts();
-        final long[] dust = net.minecraft.world.level.redstone.VertexDust.totals();
-        out.append("},\"dust\":{\"updates\":").append(dust[0]).append(",\"written\":").append(dust[1]).append(",\"told\":").append(dust[2])
-            .append(",\"left\":").append(dust[3]);
+        final long[] circuits = net.minecraft.world.level.redstone.VertexCircuits.totals();
+        out.append("},\"circuits\":{\"updates\":").append(circuits[0]).append(",\"ticks\":").append(circuits[1]).append(",\"written\":").append(circuits[2])
+            .append(",\"asked\":").append(circuits[3]);
         out.append("},\"paths\":{\"found\":").append(paths[0]).append(",\"nanos\":").append(paths[1]).append(",\"left\":").append(paths[2])
             .append("},\"store\":{\"reads\":").append(READS.sum()).append(",\"readNanos\":").append(READ_NANOS.sum())
             .append(",\"readBytes\":").append(READ_BYTES.sum()).append(",\"writes\":").append(WRITES.sum())

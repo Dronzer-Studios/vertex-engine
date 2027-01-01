@@ -1,0 +1,329 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vertex-build <build@localhost>
+Date: Fri, 1 Jan 2027 15:09:01 +0000
+Subject: [PATCH] Vertex Run redstone updates and simple components in a module
+
+
+diff --git a/io/papermc/paper/threadedregions/RegionizedWorldData.java b/io/papermc/paper/threadedregions/RegionizedWorldData.java
+index fd7b20f532d9e9aa62b7d08b953ff0c454996578..ab4c63115bf0d758ae78631494c8028a3d5eb682 100644
+--- a/io/papermc/paper/threadedregions/RegionizedWorldData.java
++++ b/io/papermc/paper/threadedregions/RegionizedWorldData.java
+@@ -75,7 +75,10 @@ public final class RegionizedWorldData {
+     public static final RegionizedData.RegioniserCallback<RegionizedWorldData> REGION_CALLBACK = new RegionizedData.RegioniserCallback<>() {
+         @Override
+         public void merge(final RegionizedWorldData from, final RegionizedWorldData into, final long fromTickOffset) {
+-            into.vertex$dust.forget(); // VertexEngine
++            // VertexEngine start
++            from.vertex$circuits.forget();
++            into.vertex$circuits.forget();
++            // VertexEngine end
+             // connections
+             for (final Connection conn : from.connections) {
+                 into.connections.add(conn);
+@@ -161,7 +164,10 @@ public final class RegionizedWorldData {
+         public void split(final RegionizedWorldData from, final int chunkToRegionShift,
+                           final Long2ReferenceOpenHashMap<RegionizedWorldData> regionToData,
+                           final ReferenceOpenHashSet<RegionizedWorldData> dataSet) {
+-            dataSet.forEach(data -> data.vertex$dust.forget()); // VertexEngine
++            // VertexEngine start
++            from.vertex$circuits.forget();
++            dataSet.forEach(data -> data.vertex$circuits.forget());
++            // VertexEngine end
+             // connections
+             for (final Connection conn : from.connections) {
+                 final ServerPlayer player = conn.getPlayer();
+@@ -419,7 +425,7 @@ public final class RegionizedWorldData {
+     @VisibleForDebug
+     public NaturalSpawner.SpawnState lastSpawnState;
+     public boolean shouldSignal = true;
+-    public final net.minecraft.world.level.redstone.VertexDust vertex$dust; // VertexEngine
++    public final net.minecraft.world.level.redstone.VertexCircuits vertex$circuits; // VertexEngine
+     public final Map<ServerExplosion.CacheKey, Float> explosionDensityCache = new HashMap<>(64, 0.25f);
+     public final PathTypeCache pathTypesByPosCache = new PathTypeCache();
+     public final List<LevelChunk> temporaryChunkTickList = new java.util.ArrayList<>();
+@@ -458,7 +464,7 @@ public final class RegionizedWorldData {
+         this.blockLevelTicks = new LevelTicks<>(world::isPositionTickingWithEntitiesLoaded, world, true);
+         this.fluidLevelTicks = new LevelTicks<>(world::isPositionTickingWithEntitiesLoaded, world, false);
+         this.neighborUpdater = new CollectingNeighborUpdater(world, world.neighbourUpdateMax);
+-        this.vertex$dust = new net.minecraft.world.level.redstone.VertexDust(world, this); // VertexEngine
++        this.vertex$circuits = new net.minecraft.world.level.redstone.VertexCircuits(world, this); // VertexEngine
+         this.nearbyPlayers = new NearbyPlayers(world);
+         this.wireHandler = new alternate.current.wire.WireHandler(world);
+         this.turbo = new io.papermc.paper.redstone.RedstoneWireTurbo((RedStoneWireBlock)Blocks.REDSTONE_WIRE);
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 7949e393a40e7229eb17b9c7cc5b94c1b708c9c3..30af058badd323520082d68578ddeb2ddb7d390d 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -1460,6 +1460,8 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+     private void tickBlock(final BlockPos pos, final Block type) {
+         BlockState state = this.getBlockState(pos);
+         if (state.is(type)) {
++            final net.minecraft.world.level.redstone.VertexCircuits circuits = this.getCurrentWorldData().vertex$circuits; // VertexEngine
++            if (!circuits.active() || !circuits.tick(pos, state)) // VertexEngine
+             state.tick(this, pos, this.random);
+         }
+         // Paper start - rewrite chunk system
+@@ -1826,6 +1828,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+         // Spigot end
+         levelChunk.clearAllBlockEntities();
+         levelChunk.unregisterTickContainerFromLevel(this);
++        if (levelChunk.vertex$mirror != null) levelChunk.vertex$mirror.drop(); // VertexEngine
+         this.debugSynchronizers.dropChunk(levelChunk.getPos());
+     }
+ 
+diff --git a/net/minecraft/world/level/block/ComparatorBlock.java b/net/minecraft/world/level/block/ComparatorBlock.java
+index 499311de746f868c092e34ff5fffeb37ec8e338a..cbc8fa55ea0fb04cc7aca48eea36fc38d6521c73 100644
+--- a/net/minecraft/world/level/block/ComparatorBlock.java
++++ b/net/minecraft/world/level/block/ComparatorBlock.java
+@@ -118,7 +118,7 @@ public class ComparatorBlock extends DiodeBlock implements EntityBlock {
+         return resultSignal;
+     }
+ 
+-    private @Nullable ItemFrame getItemFrame(final Level level, final Direction direction, final BlockPos tPos) {
++    public @Nullable ItemFrame getItemFrame(final Level level, final Direction direction, final BlockPos tPos) { // VertexEngine
+         List<ItemFrame> itemFrames = level.getEntitiesOfClass(
+             ItemFrame.class,
+             new AABB(tPos.getX(), tPos.getY(), tPos.getZ(), tPos.getX() + 1, tPos.getY() + 1, tPos.getZ() + 1),
+diff --git a/net/minecraft/world/level/block/FenceGateBlock.java b/net/minecraft/world/level/block/FenceGateBlock.java
+index 9ca0a8ae74a0a6a1c52d8ce70fd28a01ffe6cffb..55dc74bdad5df63a06f013d849bc5caf5ff0462e 100644
+--- a/net/minecraft/world/level/block/FenceGateBlock.java
++++ b/net/minecraft/world/level/block/FenceGateBlock.java
+@@ -56,7 +56,7 @@ public class FenceGateBlock extends HorizontalDirectionalBlock {
+     private static final Map<Direction.Axis, VoxelShape> SHAPE_OCCLUSION_WALL = Maps.newEnumMap(
+         Util.mapValues(SHAPE_OCCLUSION, v -> v.move(0.0, -0.1875, 0.0).optimize())
+     );
+-    private final WoodType type;
++    public final WoodType type; // VertexEngine
+ 
+     @Override
+     public MapCodec<FenceGateBlock> codec() {
+diff --git a/net/minecraft/world/level/block/RedStoneWireBlock.java b/net/minecraft/world/level/block/RedStoneWireBlock.java
+index 392002d29f7c69163540b9898e7ae6b4a2fa3513..7ba94a14f421b5734a06b5a9bc4cae6bed32a001 100644
+--- a/net/minecraft/world/level/block/RedStoneWireBlock.java
++++ b/net/minecraft/world/level/block/RedStoneWireBlock.java
+@@ -420,7 +420,6 @@ public class RedStoneWireBlock extends Block {
+             } else
+                 // Paper end - optimize redstone (Alternate Current)
+             if (block != this || !useExperimentalEvaluator(level)) {
+-                if (level.getCurrentWorldData().vertex$dust.update(pos, state)) return; // VertexEngine
+                 if (state.canSurvive(level, pos)) {
+                     this.updateSurroundingRedstone(level, pos, state, orientation, false); // Paper - Optimize redstone (Eigencraft)
+                 } else {
+@@ -466,7 +465,7 @@ public class RedStoneWireBlock extends Block {
+         return shouldConnectTo(blockState, null);
+     }
+ 
+-    protected static boolean shouldConnectTo(final BlockState blockState, final @Nullable Direction direction) {
++    public static boolean shouldConnectTo(final BlockState blockState, final @Nullable Direction direction) { // VertexEngine
+         if (blockState.is(Blocks.REDSTONE_WIRE)) {
+             return true;
+         } else if (blockState.is(Blocks.REPEATER)) {
+diff --git a/net/minecraft/world/level/block/RedstoneTorchBlock.java b/net/minecraft/world/level/block/RedstoneTorchBlock.java
+index 1434dd70d443a6aa7312740d901e5dc40fd926d2..69f9c898d17c9bcc08bcd8cb42dc5aeb5488420a 100644
+--- a/net/minecraft/world/level/block/RedstoneTorchBlock.java
++++ b/net/minecraft/world/level/block/RedstoneTorchBlock.java
+@@ -182,6 +182,12 @@ public class RedstoneTorchBlock extends BaseTorchBlock {
+             this.when = when;
+         }
+ 
++        // VertexEngine start
++        public long when() {
++            return this.when;
++        }
++        // VertexEngine end
++
+         // Folia start - region ticking
+         public void offsetTime(long offset) {
+             this.when += offset;
+diff --git a/net/minecraft/world/level/block/TrapDoorBlock.java b/net/minecraft/world/level/block/TrapDoorBlock.java
+index 614f70a520d13f6fe422ac7e42808c813fb3506d..47b28bc29d73883925780d6c5ffa844b186f08a4 100644
+--- a/net/minecraft/world/level/block/TrapDoorBlock.java
++++ b/net/minecraft/world/level/block/TrapDoorBlock.java
+@@ -46,7 +46,7 @@ public class TrapDoorBlock extends HorizontalDirectionalBlock implements SimpleW
+     public static final BooleanProperty POWERED = BlockStateProperties.POWERED;
+     public static final BooleanProperty WATERLOGGED = BlockStateProperties.WATERLOGGED;
+     private static final Map<Direction, VoxelShape> SHAPES = Shapes.rotateAll(Block.boxZ(16.0, 13.0, 16.0));
+-    private final BlockSetType type;
++    public final BlockSetType type; // VertexEngine
+ 
+     @Override
+     public MapCodec<? extends TrapDoorBlock> codec() {
+diff --git a/net/minecraft/world/level/block/entity/ComparatorBlockEntity.java b/net/minecraft/world/level/block/entity/ComparatorBlockEntity.java
+index fea412b0c2afc63da5037b49ee4e245b829943fd..1c00984c1b42f1739b3cd1ec222c15cc71beddaf 100644
+--- a/net/minecraft/world/level/block/entity/ComparatorBlockEntity.java
++++ b/net/minecraft/world/level/block/entity/ComparatorBlockEntity.java
+@@ -23,6 +23,7 @@ public class ComparatorBlockEntity extends BlockEntity {
+     protected void loadAdditional(final ValueInput input) {
+         super.loadAdditional(input);
+         this.output = input.getIntOr("OutputSignal", 0);
++        this.vertex$changed(); // VertexEngine
+     }
+ 
+     public int getOutputSignal() {
+@@ -31,5 +32,17 @@ public class ComparatorBlockEntity extends BlockEntity {
+ 
+     public void setOutputSignal(final int value) {
+         this.output = value;
++        this.vertex$changed(); // VertexEngine
+     }
++
++    // VertexEngine start
++    private void vertex$changed() {
++        if (this.level instanceof net.minecraft.server.level.ServerLevel level) {
++            final net.minecraft.world.level.chunk.LevelChunk chunk = level.getChunkIfLoaded(this.worldPosition);
++            if (chunk != null && chunk.vertex$mirror != null) {
++                chunk.vertex$mirror.output(this.worldPosition, this.getBlockState(), this.output);
++            }
++        }
++    }
++    // VertexEngine end
+ }
+diff --git a/net/minecraft/world/level/block/state/BlockBehaviour.java b/net/minecraft/world/level/block/state/BlockBehaviour.java
+index c78d77089e34c4bb559f173b449bfb7d91b05d5c..e30ca015a5b907c496be2e2904bd45a56e122187 100644
+--- a/net/minecraft/world/level/block/state/BlockBehaviour.java
++++ b/net/minecraft/world/level/block/state/BlockBehaviour.java
+@@ -438,6 +438,7 @@ public abstract class BlockBehaviour implements FeatureElement {
+     }
+ 
+     public abstract static class BlockStateBase extends StateHolder<Block, BlockState> implements TypedInstance<Block>, ca.spottedleaf.moonrise.patches.starlight.blockstate.StarlightAbstractBlockState, ca.spottedleaf.moonrise.patches.collisions.block.CollisionBlockState { // Paper - rewrite chunk system // Paper - optimise collisions
++        public int vertex$id; // VertexEngine - set once a module runs redstone
+         private static final Direction[] DIRECTIONS = Direction.values();
+         private static final VoxelShape[] EMPTY_OCCLUSION_SHAPES = Util.make(new VoxelShape[DIRECTIONS.length], s -> Arrays.fill(s, Shapes.empty()));
+         private static final VoxelShape[] FULL_BLOCK_OCCLUSION_SHAPES = Util.make(new VoxelShape[DIRECTIONS.length], s -> Arrays.fill(s, Shapes.block()));
+diff --git a/net/minecraft/world/level/chunk/LevelChunk.java b/net/minecraft/world/level/chunk/LevelChunk.java
+index a03b881f6099c539e33c52b9fe989ad57d481fe9..95c3405ddcfcf5c04d7ff070126c5cbdd5af7cfc 100644
+--- a/net/minecraft/world/level/chunk/LevelChunk.java
++++ b/net/minecraft/world/level/chunk/LevelChunk.java
+@@ -65,6 +65,7 @@ import org.slf4j.Logger;
+ 
+ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spottedleaf.moonrise.patches.chunk_system.level.chunk.ChunkSystemLevelChunk, ca.spottedleaf.moonrise.patches.starlight.chunk.StarlightChunk, ca.spottedleaf.moonrise.patches.getblock.GetBlockChunk { // Paper - rewrite chunk system // Paper - get block chunk optimisation
+     private static final Logger LOGGER = LogUtils.getLogger();
++    public net.minecraft.world.level.redstone.@Nullable VertexMirror vertex$mirror; // VertexEngine
+     private static final TickingBlockEntity NULL_TICKER = new TickingBlockEntity() {
+         @Override
+         public void tick() {
+@@ -383,7 +384,7 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
+         if (oldState == state) {
+             return null;
+         }
+-        if (net.minecraft.world.level.redstone.VertexDust.active()) this.level.getCurrentWorldData().vertex$dust.changed(pos, oldState, state); // VertexEngine
++        if (this.vertex$mirror != null) this.vertex$mirror.changed(pos, oldState, state); // VertexEngine
+ 
+         Block newBlock = state.getBlock();
+         this.heightmaps.get(Heightmap.Types.MOTION_BLOCKING).update(localX, y, localZ, state);
+diff --git a/net/minecraft/world/level/redstone/CollectingNeighborUpdater.java b/net/minecraft/world/level/redstone/CollectingNeighborUpdater.java
+index 52678c3d8e1a30fa74628e4ae86e99c3a430f26f..24548b7366aef4e4534e1c3d6da0d48c87ea8e78 100644
+--- a/net/minecraft/world/level/redstone/CollectingNeighborUpdater.java
++++ b/net/minecraft/world/level/redstone/CollectingNeighborUpdater.java
+@@ -41,6 +41,13 @@ public class CollectingNeighborUpdater implements NeighborUpdater {
+         final @Block.UpdateFlags int updateFlags,
+         final int updateLimit
+     ) {
++        // VertexEngine start
++        final VertexCircuits circuits = this.vertex$circuits(pos);
++        if (circuits != null) {
++            circuits.tellShape(direction, pos, neighborPos, neighborState, updateFlags, updateLimit);
++            return;
++        }
++        // VertexEngine end
+         this.addAndRun(
+             pos, new CollectingNeighborUpdater.ShapeUpdate(direction, neighborState, pos.immutable(), neighborPos.immutable(), updateFlags, updateLimit)
+         );
+@@ -48,6 +55,13 @@ public class CollectingNeighborUpdater implements NeighborUpdater {
+ 
+     @Override
+     public void neighborChanged(final BlockPos pos, final Block block, final @Nullable Orientation orientation) {
++        // VertexEngine start
++        final VertexCircuits circuits = this.vertex$circuits(pos);
++        if (circuits != null) {
++            circuits.tell(pos, block);
++            return;
++        }
++        // VertexEngine end
+         this.addAndRun(pos, new CollectingNeighborUpdater.SimpleNeighborUpdate(pos, block, orientation));
+     }
+ 
+@@ -55,6 +69,13 @@ public class CollectingNeighborUpdater implements NeighborUpdater {
+     public void neighborChanged(
+         final BlockState state, final BlockPos pos, final Block block, final @Nullable Orientation orientation, final boolean movedByPiston
+     ) {
++        // VertexEngine start
++        final VertexCircuits circuits = this.vertex$circuits(pos);
++        if (circuits != null) {
++            circuits.tellAs(pos, state, block, movedByPiston);
++            return;
++        }
++        // VertexEngine end
+         this.addAndRun(pos, new CollectingNeighborUpdater.FullNeighborUpdate(state, pos.immutable(), block, orientation, movedByPiston));
+     }
+ 
+@@ -62,6 +83,13 @@ public class CollectingNeighborUpdater implements NeighborUpdater {
+     public void updateNeighborsAtExceptFromFacing(
+         final BlockPos pos, final Block block, final @Nullable Direction skipDirection, final @Nullable Orientation orientation
+     ) {
++        // VertexEngine start
++        final VertexCircuits circuits = this.vertex$circuits(pos);
++        if (circuits != null) {
++            circuits.tellAround(pos, block, skipDirection);
++            return;
++        }
++        // VertexEngine end
+         this.addAndRun(pos, new CollectingNeighborUpdater.MultiNeighborUpdate(pos.immutable(), block, orientation, skipDirection));
+     }
+ 
+@@ -86,34 +114,20 @@ public class CollectingNeighborUpdater implements NeighborUpdater {
+     }
+ 
+     // VertexEngine start
+-    /** Whether an update is running, and nothing waits that it caused. */
+-    boolean vertex$within() {
+-        return this.count > 0 && this.addedThisLayer.isEmpty();
+-    }
+-
+-    /** Runs what was added within the running update, and all that follows. */
+-    void vertex$finish(final int depth) {
+-        this.runUpdates(depth);
+-    }
+-
+-    int vertex$depth() {
+-        return this.stack.size();
++    /** Where a module keeps the updates, or null. */
++    private @Nullable VertexCircuits vertex$circuits(final BlockPos pos) {
++        final VertexCircuits circuits = this.level.getCurrentWorldData().vertex$circuits;
++        if (!circuits.active()) {
++            return null;
++        }
++        ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(this.level, pos, "Adding block without owning region");
++        return circuits;
+     }
+-
+     // VertexEngine end
+ 
+     private void runUpdates() {
+         try {
+-            this.runUpdates(0); // VertexEngine
+-        } finally {
+-            this.stack.clear();
+-            this.addedThisLayer.clear();
+-            this.count = 0;
+-        }
+-    }
+-
+-    private void runUpdates(final int depth) { // VertexEngine
+-            while (this.stack.size() > depth || !this.addedThisLayer.isEmpty()) { // VertexEngine
++            while (!this.stack.isEmpty() || !this.addedThisLayer.isEmpty()) {
+                 for (int i = this.addedThisLayer.size() - 1; i >= 0; i--) {
+                     this.stack.push(this.addedThisLayer.get(i));
+                 }
+@@ -131,6 +145,11 @@ public class CollectingNeighborUpdater implements NeighborUpdater {
+                     }
+                 }
+             }
++        } finally {
++            this.stack.clear();
++            this.addedThisLayer.clear();
++            this.count = 0;
++        }
+     }
+ 
+     private record FullNeighborUpdate(BlockState state, BlockPos pos, Block block, @Nullable Orientation orientation, boolean movedByPiston)

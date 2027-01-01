@@ -56,11 +56,11 @@ public interface ModuleContext {
     void registerRedstoneRules(RedstoneRules rules);
 
     /**
-     * Registers what works out the power of redstone dust. A second registration is refused.
+     * Registers what runs redstone. A second registration is refused.
      *
      * @since 0.8.0
      */
-    void registerDustSearch(DustSearch search);
+    void registerCircuits(Circuits circuits);
 
     /**
      * Registers numbers the engine puts into {@code vertex/stats.json} once a second, for dashboards.

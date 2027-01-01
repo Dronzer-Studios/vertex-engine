@@ -67,13 +67,14 @@ final class VertexStates {
 
     private static final int AIR = 1, CONDUCTS = 1 << 1, CONDUCTS_ASK = 1 << 2, SOURCE = 1 << 3, SIGNAL_ASK = 1 << 4, ANALOG = 1 << 5, ANALOG_ASK = 1 << 6,
         BLOCK_ENTITY = 1 << 7, STURDY = 1 << 8, STURDY_ASK = 1 << 14, RIGID_UP = 1 << 15, CENTER_UP = 1 << 16, TELLS = 1 << 17, SHAPES = 1 << 18,
-        PLACES = 1 << 19, REMOVES = 1 << 20, INDIRECT = 1 << 21, UNBREAKABLE = 1 << 22, CONNECTS = 1 << 24, CONNECTS_LEVEL = 1 << 28,
+        PLACES = 1 << 19, REMOVES = 1 << 20, INDIRECT = 1 << 21, UNBREAKABLE = 1 << 22, FIXED = 1 << 23, CONNECTS = 1 << 24, CONNECTS_LEVEL = 1 << 28,
         WATERLOGGED = 1 << 29, WALL = 1 << 30;
     private static final Map<Property<?>, Integer> SWITCHES = Map.ofEntries(
         Map.entry(BlockStateProperties.POWERED, 3), Map.entry(BlockStateProperties.LIT, 4), Map.entry(BlockStateProperties.OPEN, 5),
         Map.entry(BlockStateProperties.EXTENDED, 6), Map.entry(BlockStateProperties.LOCKED, 7), Map.entry(BlockStateProperties.TRIGGERED, 8),
         Map.entry(BlockStateProperties.ENABLED, 9), Map.entry(BlockStateProperties.CRAFTING, 10), Map.entry(BlockStateProperties.ATTACHED, 11),
-        Map.entry(BlockStateProperties.IN_WALL, 14), Map.entry(BlockStateProperties.DISARMED, 27), Map.entry(BlockStateProperties.SHORT, 28)
+        Map.entry(BlockStateProperties.IN_WALL, 14), Map.entry(BlockStateProperties.WATERLOGGED, 15),
+        Map.entry(BlockStateProperties.DISARMED, 27), Map.entry(BlockStateProperties.SHORT, 28)
     );
     private static final Map<Class<?>, Integer> METHODS = new HashMap<>();
     private static final BlockPos ZERO = BlockPos.ZERO;
@@ -159,6 +160,8 @@ final class VertexStates {
         flags |= state.isSignalSource() ? SOURCE : 0;
         flags |= state.hasBlockEntity() ? BLOCK_ENTITY : 0;
         flags |= state.getDestroySpeed(NOWHERE, ZERO) == -1.0F ? UNBREAKABLE : 0;
+        // Those PistonBaseBlock.isPushable names.
+        flags |= block == Blocks.OBSIDIAN || block == Blocks.CRYING_OBSIDIAN || block == Blocks.RESPAWN_ANCHOR || block == Blocks.REINFORCED_DEEPSLATE ? FIXED : 0;
         flags |= state.is(BlockTags.WALLS) ? WALL : 0;
         flags |= state.getValueOrElse(BlockStateProperties.WATERLOGGED, false) ? WATERLOGGED : 0;
         try {

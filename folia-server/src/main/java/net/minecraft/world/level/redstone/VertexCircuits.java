@@ -2,6 +2,7 @@ package net.minecraft.world.level.redstone;
 
 import ca.spottedleaf.moonrise.common.util.TickThread;
 import com.mojang.logging.LogUtils;
+import dev.vertex.engine.VertexRedstone;
 import dev.vertex.engine.api.Circuits;
 import io.papermc.paper.configuration.WorldConfiguration.Misc.RedstoneImplementation;
 import io.papermc.paper.threadedregions.RegionizedWorldData;
@@ -20,6 +21,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.decoration.ItemFrame;
 import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.level.ChunkPos;
@@ -33,11 +35,19 @@ import net.minecraft.world.level.block.RedstoneTorchBlock;
 import net.minecraft.world.level.block.SupportType;
 import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.entity.ComparatorBlockEntity;
+import net.minecraft.world.level.block.piston.MovingPistonBlock;
+import net.minecraft.world.level.block.piston.PistonBaseBlock;
+import net.minecraft.world.level.block.piston.PistonMovingBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.border.WorldBorder;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.gameevent.GameEvent;
 import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.ticks.TickPriority;
+import org.bukkit.craftbukkit.block.CraftBlock;
+import org.bukkit.event.block.BlockPistonEvent;
+import org.bukkit.event.block.BlockPistonExtendEvent;
+import org.bukkit.event.block.BlockPistonRetractEvent;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 
@@ -49,7 +59,7 @@ public final class VertexCircuits implements Circuits.World {
     private static final ValueLayout.OfLong LONG = ValueLayout.JAVA_LONG;
     private static final ValueLayout.OfInt INT = ValueLayout.JAVA_INT;
     // Places on the desk, in bytes.
-    private static final int TIME = 0, FLAGS = 8, MOST_TICKS = 12, STOPPED = 16, OPS = 24, OP_COUNT = 32, CHANGES = 40, CHANGE_ROOM = 48, CHANGE_COUNT = 56;
+    private static final int TIME = 0, FLAGS = 8, MOST_TICKS = 12, STOPPED = 16, OPS = 24, OP_COUNT = 32, CHANGES = 40, CHANGE_ROOM = 48, CHANGE_COUNT = 56, BORDER = 64;
     private static final SupportType[] SUPPORT = {SupportType.FULL, SupportType.CENTER, SupportType.RIGID};
     private static final int ALL_AROUND = 6;
     private static final LongAdder UPDATES = new LongAdder(), TICKS = new LongAdder(), WRITTEN = new LongAdder(), ASKED = new LongAdder();
@@ -160,6 +170,11 @@ public final class VertexCircuits implements Circuits.World {
         }
         if (this.depth++ == 0) {
             MEMORY.set(LONG, this.desk + TIME, this.data.getRedstoneGameTime());
+            final WorldBorder border = this.level.getWorldBorder();
+            MEMORY.set(INT, this.desk + BORDER, Mth.ceil(border.getMinX()));
+            MEMORY.set(INT, this.desk + BORDER + 4, Mth.ceil(border.getMaxX()));
+            MEMORY.set(INT, this.desk + BORDER + 8, Mth.ceil(border.getMinZ()));
+            MEMORY.set(INT, this.desk + BORDER + 12, Mth.ceil(border.getMaxZ()));
             if (this.data.redstoneUpdateInfos != null && !this.data.redstoneUpdateInfos.isEmpty()) {
                 for (final RedstoneTorchBlock.Toggle toggle : this.data.redstoneUpdateInfos) {
                     region.addToggle(toggle.pos.asLong(), toggle.when());
@@ -207,6 +222,15 @@ public final class VertexCircuits implements Circuits.World {
         }
         if (io.papermc.paper.configuration.GlobalConfiguration.get().blockUpdates.disableNoteblockUpdates) {
             flags |= Circuits.NO_NOTE_BLOCKS;
+        }
+        if (BlockPistonExtendEvent.getHandlerList().getRegisteredListeners().length > 0 || BlockPistonRetractEvent.getHandlerList().getRegisteredListeners().length > 0) {
+            flags |= Circuits.PISTON_EVENT;
+        }
+        if (VertexRedstone.pistonDuplication()) {
+            flags |= Circuits.DUPLICATE;
+        }
+        if (VertexRedstone.blockBreaking()) {
+            flags |= Circuits.BREAK_BLOCKS;
         }
         MEMORY.set(INT, this.desk + FLAGS, flags);
     }
@@ -261,6 +285,26 @@ public final class VertexCircuits implements Circuits.World {
         }
     }
 
+    /** Runs a block event. Answers with whether players are to be told, or {@link Circuits.Region#LEFT}. */
+    public int blockEvent(final BlockPos pos, final BlockState state, final int a, final int b) {
+        final Circuits.Region region = this.open();
+        try {
+            return region.blockEvent(pos.asLong(), state.vertex$id, a, b);
+        } finally {
+            this.close();
+        }
+    }
+
+    /** A moving block arrived, and its block entity is gone. False if the rest is still to be done. */
+    public boolean arrive(final BlockPos pos, final BlockState moved, final boolean cut, final boolean source) {
+        final Circuits.Region region = this.open();
+        try {
+            return region.arrive(pos.asLong(), moved.vertex$id, cut, source);
+        } finally {
+            this.close();
+        }
+    }
+
     private static int id(final Block block) {
         return net.minecraft.core.registries.BuiltInRegistries.BLOCK.getId(block);
     }
@@ -296,13 +340,16 @@ public final class VertexCircuits implements Circuits.World {
                 }
             }
             case Circuits.SOUND -> this.sound(pos.immutable(), state, number, more != 0);
-            case Circuits.GAME_EVENT -> this.level.gameEvent(null, switch (number) {
-                case Circuits.EVENT_OPEN -> GameEvent.BLOCK_OPEN;
-                case Circuits.EVENT_CLOSE -> GameEvent.BLOCK_CLOSE;
-                default -> GameEvent.NOTE_BLOCK_PLAY;
-            }, pos.immutable());
+            case Circuits.GAME_EVENT -> this.gameEvent(pos.immutable(), state, number);
             case Circuits.LEVEL_EVENT -> this.level.levelEvent(number, pos.immutable(), (int) more);
             case Circuits.WATER_TICK -> this.level.scheduleTick(pos.immutable(), Fluids.WATER, Fluids.WATER.getTickDelay(this.level));
+            case Circuits.MOVING -> {
+                final BlockPos at = pos.immutable();
+                this.level.setBlockEntity(MovingPistonBlock.newMovingBlockEntity(
+                    at, this.blockState(at), state, Direction.from3DDataValue((int) more & 7), (more & 8) != 0, (more & 16) != 0
+                ));
+            }
+            case Circuits.RESEND -> this.level.getChunkSource().blockChanged(pos);
             case Circuits.TOO_MANY ->
                 LOGGER.error("Too many chained neighbor updates. Skipping the rest. First skipped position: {}", pos.toShortString());
             default -> throw new IllegalStateException("the module asks for " + what);
@@ -319,7 +366,7 @@ public final class VertexCircuits implements Circuits.World {
         }
         this.level.chunkPacketBlockController.onBlockChange(this.level, pos, state, before, flags, Block.UPDATE_LIMIT);
         if (before.getBlock() == state.getBlock() && !(state.getBlock() instanceof DoorBlock || state.getBlock() instanceof TrapDoorBlock
-                || state.getBlock() instanceof FenceGateBlock)) {
+                || state.getBlock() instanceof FenceGateBlock || state.getBlock() instanceof PistonBaseBlock)) {
             // The same shape for those who walk, so this is all there is to sending it.
             this.level.getChunkSource().blockChanged(pos);
         } else {
@@ -327,9 +374,27 @@ public final class VertexCircuits implements Circuits.World {
         }
     }
 
+    private void gameEvent(final BlockPos pos, final BlockState state, final int number) {
+        switch (number) {
+            case Circuits.EVENT_OPEN -> this.level.gameEvent(null, GameEvent.BLOCK_OPEN, pos);
+            case Circuits.EVENT_CLOSE -> this.level.gameEvent(null, GameEvent.BLOCK_CLOSE, pos);
+            case Circuits.EVENT_NOTE -> this.level.gameEvent(null, GameEvent.NOTE_BLOCK_PLAY, pos);
+            case Circuits.EVENT_ACTIVATE -> this.level.gameEvent(GameEvent.BLOCK_ACTIVATE, pos, GameEvent.Context.of(state));
+            case Circuits.EVENT_DEACTIVATE -> this.level.gameEvent(GameEvent.BLOCK_DEACTIVATE, pos, GameEvent.Context.of(state));
+            case Circuits.EVENT_DESTROY -> this.level.gameEvent(GameEvent.BLOCK_DESTROY, pos, GameEvent.Context.of(state));
+            default -> throw new IllegalStateException("no event " + number);
+        }
+    }
+
     private void sound(final BlockPos pos, final BlockState state, final int number, final boolean open) {
         if (number == Circuits.SOUND_BULB) {
             this.level.playSound(null, pos, state.getValue(CopperBulbBlock.LIT) ? SoundEvents.COPPER_BULB_TURN_ON : SoundEvents.COPPER_BULB_TURN_OFF, SoundSource.BLOCKS);
+            return;
+        }
+        if (number == Circuits.SOUND_PISTON_OUT || number == Circuits.SOUND_PISTON_IN) {
+            final boolean out = number == Circuits.SOUND_PISTON_OUT;
+            this.level.playSound(null, pos, out ? SoundEvents.PISTON_EXTEND : SoundEvents.PISTON_CONTRACT, SoundSource.BLOCKS, 0.5F,
+                this.level.getRandom().nextFloat() * (out ? 0.25F : 0.15F) + 0.6F);
             return;
         }
         final SoundEvent sound = switch (state.getBlock()) {
@@ -525,5 +590,84 @@ public final class VertexCircuits implements Circuits.World {
     @Override
     public void pushEvent(final long pos, final int block, final int a, final int b) {
         this.level.blockEvent(BlockPos.of(pos), VertexStates.blocks[block], a, b);
+    }
+
+    @Override
+    public int shapeOf(final long pos, final int state, final int direction) {
+        return this.ask(() -> {
+            final BlockPos at = BlockPos.of(pos);
+            final Direction to = Direction.from3DDataValue(direction);
+            final BlockPos beside = at.relative(to);
+            return VertexStates.states[state].updateShape(this.level, this.level, at, to, beside, this.blockState(beside), this.level.getRandom()).vertex$id;
+        });
+    }
+
+    @Override
+    public void removeBlock(final long pos) {
+        this.ask(() -> this.level.removeBlock(BlockPos.of(pos), false) ? 1 : 0);
+    }
+
+    @Override
+    public void removed(final long pos, final int state) {
+        this.ask(() -> {
+            VertexStates.states[state].affectNeighborsAfterRemoval(this.level, BlockPos.of(pos), false);
+            return 0;
+        });
+    }
+
+    @Override
+    public void dropResources(final long pos, final int state, final long piston) {
+        this.ask(() -> {
+            final BlockPos at = BlockPos.of(pos);
+            final BlockState broken = VertexStates.states[state];
+            Block.dropResources(broken, this.level, at, broken.hasBlockEntity() ? this.level.getBlockEntity(at) : null, BlockPos.of(piston));
+            return 0;
+        });
+    }
+
+    @Override
+    public boolean justPushed(final long pos) {
+        return this.ask(() -> this.level.getBlockEntity(BlockPos.of(pos)) instanceof final PistonMovingBlockEntity moving && moving.isExtending()
+            && (moving.getProgress(0.0F) < 0.5F || this.data.getRedstoneGameTime() == moving.getLastTicked() || this.level.isHandlingTick()) ? 1 : 0) != 0;
+    }
+
+    @Override
+    public boolean finishMoving(final long pos, final int only) {
+        return this.ask(() -> {
+            if (this.level.getBlockEntity(BlockPos.of(pos)) instanceof final PistonMovingBlockEntity moving
+                && (only < 0 || moving.isExtending() && moving.getDirection().get3DDataValue() == only)) {
+                moving.finalTick();
+                return 1;
+            }
+            return 0;
+        }) != 0;
+    }
+
+    @Override
+    public boolean pistonEvent(final long pos, final int direction, final boolean extend, final long positions, final int count, final int moved) {
+        return this.ask(() -> {
+            final List<BlockPos> blocks = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                blocks.add(BlockPos.of(MEMORY.get(LONG, positions + i * 8L)));
+            }
+            final List<org.bukkit.block.Block> shown = blocks.stream().<org.bukkit.block.Block>map(at -> CraftBlock.at(this.level, at)).toList();
+            final Direction to = Direction.from3DDataValue(direction);
+            final org.bukkit.block.Block piston = CraftBlock.at(this.level, BlockPos.of(pos));
+            final BlockPistonEvent event = extend ? new BlockPistonExtendEvent(piston, shown, CraftBlock.notchToBlockFace(to))
+                : new BlockPistonRetractEvent(piston, shown, CraftBlock.notchToBlockFace(to));
+            if (event.callEvent()) {
+                return 1;
+            }
+            // Players saw it move already.
+            final BlockState air = Blocks.AIR.defaultBlockState();
+            for (final BlockPos at : blocks.subList(moved, count)) {
+                this.level.sendBlockUpdated(at, air, this.blockState(at), Block.UPDATE_ALL);
+            }
+            for (final BlockPos at : blocks.subList(0, moved)) {
+                this.level.sendBlockUpdated(at, air, this.blockState(at), Block.UPDATE_ALL);
+                this.level.sendBlockUpdated(at.relative(to), air, this.blockState(at.relative(to)), Block.UPDATE_ALL);
+            }
+            return 0;
+        }) != 0;
     }
 }

@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vertex-build <build@localhost>
+Date: Fri, 1 Jan 2027 15:50:04 +0000
+Subject: [PATCH] Vertex Run pistons in a module
+
+
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 30af058badd323520082d68578ddeb2ddb7d390d..2337719a9c27eaca76e394b7feab254d5f069b0d 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -2212,7 +2212,19 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+ 
+     private boolean doBlockEvent(final BlockEventData eventData) {
+         BlockState state = this.getBlockState(eventData.pos());
+-        return state.is(eventData.block()) && state.triggerEvent(this, eventData.pos(), eventData.paramA(), eventData.paramB());
++        // VertexEngine start
++        if (!state.is(eventData.block())) {
++            return false;
++        }
++        final net.minecraft.world.level.redstone.VertexCircuits circuits = this.getCurrentWorldData().vertex$circuits;
++        if (circuits.active()) {
++            final int told = circuits.blockEvent(eventData.pos(), state, eventData.paramA(), eventData.paramB());
++            if (told != dev.vertex.engine.api.Circuits.Region.LEFT) {
++                return told != 0;
++            }
++        }
++        return state.triggerEvent(this, eventData.pos(), eventData.paramA(), eventData.paramB());
++        // VertexEngine end
+     }
+ 
+     @Override
+diff --git a/net/minecraft/world/level/block/piston/PistonMovingBlockEntity.java b/net/minecraft/world/level/block/piston/PistonMovingBlockEntity.java
+index d9511e56ac5c2c2eef1ad10e0e0d623bc01a8fec..d16eefb387a4e9c95a156a02227c533b3dea7026 100644
+--- a/net/minecraft/world/level/block/piston/PistonMovingBlockEntity.java
++++ b/net/minecraft/world/level/block/piston/PistonMovingBlockEntity.java
+@@ -295,6 +295,7 @@ public class PistonMovingBlockEntity extends BlockEntity {
+             this.progressO = this.progress;
+             this.level.removeBlockEntity(this.worldPosition);
+             this.setRemoved();
++            if (this.vertex$arrive(true)) return; // VertexEngine
+             if (this.level.getBlockState(this.worldPosition).is(Blocks.MOVING_PISTON)) {
+                 BlockState newState;
+                 if (this.isSourcePiston) {
+@@ -312,6 +313,16 @@ public class PistonMovingBlockEntity extends BlockEntity {
+         }
+     }
+ 
++    // VertexEngine start
++    private boolean vertex$arrive(final boolean cut) {
++        if (!(this.level instanceof net.minecraft.server.level.ServerLevel level)) {
++            return false;
++        }
++        final net.minecraft.world.level.redstone.VertexCircuits circuits = level.getCurrentWorldData().vertex$circuits;
++        return circuits.active() && circuits.arrive(this.worldPosition, this.movedState, cut, this.isSourcePiston);
++    }
++    // VertexEngine end
++
+     @Override
+     public void preRemoveSideEffects(final BlockPos pos, final BlockState state) {
+         this.finalTick();
+@@ -330,6 +341,7 @@ public class PistonMovingBlockEntity extends BlockEntity {
+             } else {
+                 level.removeBlockEntity(pos);
+                 entity.setRemoved();
++                if (entity.vertex$arrive(false)) return; // VertexEngine
+                 if (level.getBlockState(pos).is(Blocks.MOVING_PISTON)) {
+                     BlockState newState = Block.updateFromNeighbourShapes(entity.movedState, level, pos);
+                     if (newState.isAir()) {

@@ -28,14 +28,26 @@ public interface Circuits {
     int WATER_TICK = 6;
     /** More updates followed from one than the server allows, and the rest is left out. */
     int TOO_MANY = 7;
+    /**
+     * Make the block entity of a moving block. The state is the one that moves; the last long has the way the piston
+     * faces, from bit 3 whether it extends, and from bit 4 whether this is its head or base.
+     */
+    int MOVING = 8;
+    /** Send players the block as it is. */
+    int RESEND = 9;
 
     int SOUND_BULB = 1;
     /** Of a door, trapdoor or gate; the last long of the entry says whether it opens. */
     int SOUND_DOOR = 2;
+    int SOUND_PISTON_OUT = 3;
+    int SOUND_PISTON_IN = 4;
 
     int EVENT_OPEN = 1;
     int EVENT_CLOSE = 2;
     int EVENT_NOTE = 3;
+    int EVENT_ACTIVATE = 4;
+    int EVENT_DEACTIVATE = 5;
+    int EVENT_DESTROY = 6;
 
     // Flags of the desk.
     /** A plugin listens to {@code BlockRedstoneEvent}. */
@@ -45,6 +57,12 @@ public interface Circuits {
     /** The server records changes instead of making them: leave all blocks to it. */
     int SERVER_ONLY = 4;
     int NO_NOTE_BLOCKS = 16;
+    /** A plugin listens to a {@code BlockPistonEvent}. */
+    int PISTON_EVENT = 32;
+    /** Pistons duplicate blocks as on the official server. */
+    int DUPLICATE = 64;
+    /** Pistons may remove what players cannot. */
+    int BREAK_BLOCKS = 128;
 
     /** Given to {@link World#neighborChanged} if there is no event to call. */
     long NO_EVENT = Long.MIN_VALUE;
@@ -68,7 +86,7 @@ public interface Circuits {
          * other, whether the engine holds back an exception, the address and the length of the list, and the address,
          * room and length of the list of blocks that changed, where each has a position, then the state before and
          * from bit 16 the one after. If a comparator gives something else now, both are the same, bit 32 is set, and what
-         * it gives is from bit 33. Who has gone through a list sets its length to 0.
+         * it gives is from bit 33. Last, as ints, the world border: the first x inside, the first beyond, and the same for z. Who has gone through a list sets its length to 0.
          */
         long desk();
 
@@ -92,6 +110,19 @@ public interface Circuits {
 
         /** Runs the tick of a block, or returns false if the server has to. */
         boolean tick(long pos, int state);
+
+        /** Runs a block event. Answers with whether players are to be told, or {@link #LEFT} if the server has to run it. */
+        int blockEvent(long pos, int state, int a, int b);
+
+        int LEFT = 2;
+
+        /**
+         * A moving block arrived, and its block entity is gone. Returns false if the server has to do the rest.
+         *
+         * @param cut    before its time
+         * @param source it is the head or the base of the piston
+         */
+        boolean arrive(long pos, int state, boolean cut, boolean source);
 
         /** A torch went out, at a position and a redstone time. */
         void addToggle(long pos, long when);
@@ -148,5 +179,32 @@ public interface Circuits {
         boolean hasTick(long pos, int block, boolean thisTick);
 
         void pushEvent(long pos, int block, int a, int b);
+
+        /** What a block becomes beside what is next to it in a direction. */
+        int shapeOf(long pos, int state, int direction);
+
+        void removeBlock(long pos);
+
+        /** Tells those around a block that is gone, as the block does itself. */
+        void removed(long pos, int state);
+
+        void dropResources(long pos, int state, long piston);
+
+        /** Whether a moving block is being pushed, and not for long enough to arrive if the piston goes back now. */
+        boolean justPushed(long pos);
+
+        /**
+         * Has a moving block arrive at once, and returns whether there was one.
+         *
+         * @param only only if it is pushed in this direction; -1 for any
+         */
+        boolean finishMoving(long pos, int only);
+
+        /**
+         * Returns false if a plugin cancelled it.
+         *
+         * @param positions address of the blocks' positions, first those that move, then those that break
+         */
+        boolean pistonEvent(long pos, int direction, boolean extend, long positions, int count, int moved);
     }
 }

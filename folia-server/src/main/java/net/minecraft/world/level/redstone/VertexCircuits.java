@@ -1,20 +1,25 @@
 package net.minecraft.world.level.redstone;
 
+import ca.spottedleaf.leafprofiler.LProfilerRegistry;
 import ca.spottedleaf.moonrise.common.util.TickThread;
+import ca.spottedleaf.moonrise.patches.chunk_system.server.ChunkSystemMinecraftServer;
 import com.mojang.logging.LogUtils;
 import dev.vertex.engine.VertexRedstone;
 import dev.vertex.engine.api.Circuits;
 import io.papermc.paper.configuration.WorldConfiguration.Misc.RedstoneImplementation;
 import io.papermc.paper.threadedregions.RegionizedWorldData;
+import io.papermc.paper.threadedregions.TickRegionScheduler;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.lang.invoke.VarHandle;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
@@ -43,6 +48,9 @@ import net.minecraft.world.level.border.WorldBorder;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.gameevent.GameEvent;
 import net.minecraft.world.level.material.Fluids;
+import net.minecraft.world.ticks.LevelChunkTicks;
+import net.minecraft.world.ticks.LevelTicks;
+import net.minecraft.world.ticks.ScheduledTick;
 import net.minecraft.world.ticks.TickPriority;
 import org.bukkit.craftbukkit.block.CraftBlock;
 import org.bukkit.event.block.BlockPistonEvent;
@@ -59,7 +67,8 @@ public final class VertexCircuits implements Circuits.World {
     private static final ValueLayout.OfLong LONG = ValueLayout.JAVA_LONG;
     private static final ValueLayout.OfInt INT = ValueLayout.JAVA_INT;
     // Places on the desk, in bytes.
-    private static final int TIME = 0, FLAGS = 8, MOST_TICKS = 12, STOPPED = 16, OPS = 24, OP_COUNT = 32, CHANGES = 40, CHANGE_ROOM = 48, CHANGE_COUNT = 56, BORDER = 64;
+    private static final int TIME = 0, FLAGS = 8, STOPPED = 16, OPS = 24, OP_COUNT = 32, CHANGES = 40, CHANGE_ROOM = 48, CHANGE_COUNT = 56, BORDER = 64, ORDER = 80;
+    public static final VarHandle COUNTER = LONG.varHandle();
     private static final SupportType[] SUPPORT = {SupportType.FULL, SupportType.CENTER, SupportType.RIGID};
     private static final int ALL_AROUND = 6;
     private static final LongAdder UPDATES = new LongAdder(), TICKS = new LongAdder(), WRITTEN = new LongAdder(), ASKED = new LongAdder();
@@ -76,6 +85,8 @@ public final class VertexCircuits implements Circuits.World {
     private @Nullable Throwable failure;
     /** The chunks the module may have addresses of. */
     private final Long2ObjectOpenHashMap<VertexMirror> mirrors = new Long2ObjectOpenHashMap<>();
+    /** The chunks whose ticks the module has. */
+    private final Long2ObjectOpenHashMap<LevelChunkTicks<Block>> lent = new Long2ObjectOpenHashMap<>();
     /** Chunks that went while the module was at work. */
     private final List<VertexMirror> dropped = new ArrayList<>();
     private final BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
@@ -122,6 +133,7 @@ public final class VertexCircuits implements Circuits.World {
                 this.data.redstoneUpdateInfos.add(new RedstoneTorchBlock.Toggle(BlockPos.of(toggle.get(LONG, 0)), toggle.get(LONG, 8)));
             }
         }
+        this.takeBackTicks();
         this.region.forget();
         this.mirrors.values().forEach(mirror -> mirror.owner = null);
         this.mirrors.clear();
@@ -167,6 +179,7 @@ public final class VertexCircuits implements Circuits.World {
         if (region == null) {
             this.region = region = circuits.region(this, this.level.getMinY(), this.level.getHeight(), this.level.neighbourUpdateMax);
             this.desk = region.desk();
+            MEMORY.set(LONG, this.desk + ORDER, this.level.vertex$subTickCount.address());
         }
         if (this.depth++ == 0) {
             MEMORY.set(LONG, this.desk + TIME, this.data.getRedstoneGameTime());
@@ -190,10 +203,8 @@ public final class VertexCircuits implements Circuits.World {
         try {
             this.write();
         } finally {
-            if (--this.depth == 0 && !this.dropped.isEmpty()) {
-                final List<VertexMirror> gone = List.copyOf(this.dropped);
-                this.dropped.clear();
-                gone.forEach(this::drop);
+            if (--this.depth == 0) {
+                this.dropGone();
             }
             final Throwable failure = this.failure;
             if (failure != null) {
@@ -201,6 +212,14 @@ public final class VertexCircuits implements Circuits.World {
                 MEMORY.set(LONG, this.desk + STOPPED, 0);
                 throw sneak(failure);
             }
+        }
+    }
+
+    private void dropGone() {
+        if (!this.dropped.isEmpty()) {
+            final List<VertexMirror> gone = List.copyOf(this.dropped);
+            this.dropped.clear();
+            gone.forEach(this::drop);
         }
     }
 
@@ -283,6 +302,86 @@ public final class VertexCircuits implements Circuits.World {
         } finally {
             this.close();
         }
+    }
+
+    /** Whether the module also decides which ticks run when. */
+    public boolean runsTicks() {
+        return this.active() && circuits.runsTicks();
+    }
+
+    /** Runs the ticks that are due, or returns false if the server has to. */
+    public boolean runTicks(final long time, final int most) {
+        if (!this.runsTicks()) {
+            this.takeBackTicks();
+            return false;
+        }
+        final LevelTicks<Block> ticks = this.data.getBlockLevelTicks();
+        final Circuits.Region region = this.open();
+        try {
+            ticks.vertex$due(time, key -> this.lend(ticks, key));
+            if (!this.lent.isEmpty()) {
+                final int count = region.runTicks(time, most);
+                TICKS.add(count);
+                TickRegionScheduler.getProfiler().addCounter(LProfilerRegistry.BLOCK_OR_FLUID_TICK_COUNT, count);
+            }
+        } finally {
+            this.close();
+        }
+        return true;
+    }
+
+    private boolean lend(final LevelTicks<Block> ticks, final long key) {
+        final LevelChunkTicks<Block> container = ticks.vertex$container(key);
+        if (container == null) {
+            return false;
+        }
+        this.region.openTicks(ChunkPos.getX(key), ChunkPos.getZ(key));
+        if (!container.vertex$lend(this, key)) {
+            this.giveBack(key, tick -> {});
+            return false;
+        }
+        this.lent.put(key, container);
+        ticks.vertex$next(key, null);
+        return true;
+    }
+
+    private void takeBackTicks() {
+        if (!this.lent.isEmpty()) {
+            List.copyOf(this.lent.values()).forEach(LevelChunkTicks::vertex$takeBack);
+        }
+    }
+
+    /** Called by the ticks of a chunk, which are not lent any more. */
+    public void giveBack(final long key, final Consumer<ScheduledTick<Block>> output) {
+        ScheduledTick<Block> first = null;
+        try (final Arena arena = Arena.ofConfined()) {
+            final MemorySegment tick = arena.allocate(40, 8);
+            while (this.region.giveTick(ChunkPos.getX(key), ChunkPos.getZ(key), tick.address())) {
+                final ScheduledTick<Block> next = new ScheduledTick<>(
+                    VertexStates.blocks[(int) tick.get(LONG, 8)], BlockPos.of(tick.get(LONG, 0)), tick.get(LONG, 16),
+                    TickPriority.byValue((int) tick.get(LONG, 24)), tick.get(LONG, 32)
+                );
+                output.accept(next);
+                if (first == null) {
+                    first = next;
+                }
+            }
+        }
+        if (this.lent.remove(key) != null) {
+            this.data.getBlockLevelTicks().vertex$next(key, first);
+        }
+    }
+
+    public void addTick(final ScheduledTick<Block> tick) {
+        this.region.addTick(tick.pos().asLong(), id(tick.type()), tick.triggerTick(), tick.priority().getValue(), tick.subTickOrder());
+    }
+
+    public boolean hasTick(final BlockPos pos, final Block block) {
+        return this.region.hasTick(pos.asLong(), id(block), false);
+    }
+
+    public boolean willTick(final BlockPos pos, final Block block) {
+        return this.region != null && this.region.hasTick(pos.asLong(), id(block), true);
     }
 
     /** Runs a block event. Answers with whether players are to be told, or {@link Circuits.Region#LEFT}. */
@@ -585,6 +684,45 @@ public final class VertexCircuits implements Circuits.World {
         final BlockPos at = BlockPos.of(pos);
         final Block type = VertexStates.blocks[block];
         return thisTick ? this.level.getBlockTicks().willTickThisTick(at, type) : this.level.getBlockTicks().hasScheduledTick(at, type);
+    }
+
+    @Override
+    public boolean lendTicks(final int x, final int z) {
+        return this.ask(() -> this.lend(this.data.getBlockLevelTicks(), ChunkPos.pack(x, z)) ? 1 : 0) != 0;
+    }
+
+    @Override
+    public boolean ticksAt(final int x, final int z) {
+        return this.ask(() -> this.level.isPositionTickingWithEntitiesLoaded(ChunkPos.pack(x, z)) ? 1 : 0) != 0;
+    }
+
+    @Override
+    public void tickBlock(final long pos, final int block) {
+        this.ask(() -> {
+            final BlockPos at = BlockPos.of(pos);
+            final BlockState state = this.blockState(at);
+            if (state.is(VertexStates.blocks[block])) {
+                state.tick(this.level, at, this.level.getRandom());
+            }
+            return 0;
+        });
+    }
+
+    @Override
+    public void betweenTicks() {
+        this.ask(() -> {
+            ((ChunkSystemMinecraftServer) this.level.getServer()).moonrise$executeMidTickTasks();
+            // The module has no addresses in use now.
+            if (this.depth == 1) {
+                this.depth = 0;
+                try {
+                    this.dropGone();
+                } finally {
+                    this.depth = 1;
+                }
+            }
+            return 0;
+        });
     }
 
     @Override

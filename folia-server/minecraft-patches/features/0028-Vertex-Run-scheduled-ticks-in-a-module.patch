@@ -1,0 +1,245 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vertex-build <build@localhost>
+Date: Fri, 1 Jan 2027 17:25:18 +0000
+Subject: [PATCH] Vertex Run scheduled ticks in a module
+
+
+diff --git a/io/papermc/paper/threadedregions/RegionizedWorldData.java b/io/papermc/paper/threadedregions/RegionizedWorldData.java
+index ab4c63115bf0d758ae78631494c8028a3d5eb682..3885ed95853c60122037aefc96c9518b9a0e32c7 100644
+--- a/io/papermc/paper/threadedregions/RegionizedWorldData.java
++++ b/io/papermc/paper/threadedregions/RegionizedWorldData.java
+@@ -149,6 +149,11 @@ public final class RegionizedWorldData {
+                     info.offsetTime(fromRedstoneTimeOffset);
+                     into.redstoneUpdateInfos.add(info);
+                 }
++                // VertexEngine start - only the first ones are looked at to see what is too old
++                final List<net.minecraft.world.level.block.RedstoneTorchBlock.Toggle> inOrder = new ArrayList<>(into.redstoneUpdateInfos);
++                inOrder.sort(java.util.Comparator.comparingLong(net.minecraft.world.level.block.RedstoneTorchBlock.Toggle::when));
++                into.redstoneUpdateInfos = new ArrayDeque<>(inOrder);
++                // VertexEngine end
+             }
+             // mob spawning
+             into.catSpawnerNextTick = Math.max(from.catSpawnerNextTick, into.catSpawnerNextTick);
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 2337719a9c27eaca76e394b7feab254d5f069b0d..28802f20fc0d333107c3e7c8862f4d7e54042765 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -853,6 +853,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+             long tick = this.getRedstoneGameTime(); // Folia - region threading
+             profiler.push("blockTicks");
+             foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.BLOCK_TICK); try { // Folia - profiler
++            if (!regionizedWorldData.vertex$circuits.runTicks(tick, paperConfig().environment.maxBlockTicks)) // VertexEngine
+             regionizedWorldData.getBlockLevelTicks().tick(tick, paperConfig().environment.maxBlockTicks, this::tickBlock); // Paper - configurable max block ticks // Folia - region threading
+             } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.BLOCK_TICK); } // Folia - profiler
+             profiler.popPush("fluidTicks");
+diff --git a/net/minecraft/world/level/Level.java b/net/minecraft/world/level/Level.java
+index 03ba28bebffc218d4bb896ef05a4a0f690720c9d..e7c502277887b589218ba5a1933a117f4cc2968f 100644
+--- a/net/minecraft/world/level/Level.java
++++ b/net/minecraft/world/level/Level.java
+@@ -143,7 +143,7 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
+     private final RegistryAccess registryAccess;
+     private final DamageSources damageSources;
+     private final PalettedContainerFactory palettedContainerFactory;
+-    private final java.util.concurrent.atomic.AtomicLong subTickCount = new java.util.concurrent.atomic.AtomicLong(); //private long subTickCount; // Folia - region threading
++    public final java.lang.foreign.MemorySegment vertex$subTickCount = java.lang.foreign.Arena.ofAuto().allocate(8, 8); //private long subTickCount; // Folia - region threading // VertexEngine - a module counts here as well
+ 
+     // CraftBukkit start
+     public final io.papermc.paper.antixray.ChunkPacketBlockController chunkPacketBlockController; // Paper - Anti-Xray
+@@ -2218,7 +2218,7 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
+ 
+     @Override
+     public long nextSubTickCount() {
+-        return this.subTickCount.getAndIncrement(); // Folia - region threading
++        return (long) net.minecraft.world.level.redstone.VertexCircuits.COUNTER.getAndAdd(this.vertex$subTickCount, 0L, 1L); // Folia - region threading // VertexEngine
+     }
+ 
+     @Override
+diff --git a/net/minecraft/world/ticks/LevelChunkTicks.java b/net/minecraft/world/ticks/LevelChunkTicks.java
+index ddb55f5b7088c84607a457e3e1d6041e2cebf6e3..8d59623d898305729f3dd8e8ba6259c176ded033 100644
+--- a/net/minecraft/world/ticks/LevelChunkTicks.java
++++ b/net/minecraft/world/ticks/LevelChunkTicks.java
+@@ -36,7 +36,7 @@ public class LevelChunkTicks<T> implements TickContainerAccess<T>, SerializableT
+ 
+     @Override
+     public final boolean moonrise$isDirty(final long tick) {
+-        return this.dirty || (!this.tickQueue.isEmpty() && tick != this.lastSaved);
++        return this.dirty || this.vertex$lentTo != null || (!this.tickQueue.isEmpty() && tick != this.lastSaved);
+     }
+ 
+     @Override
+@@ -46,6 +46,7 @@ public class LevelChunkTicks<T> implements TickContainerAccess<T>, SerializableT
+     // Paper end - rewrite chunk system
+     // Folia start - region threading
+     public void offsetTicks(final long offset) {
++        this.vertex$takeBack(); // VertexEngine
+         if (offset == 0 || this.tickQueue.isEmpty()) {
+             return;
+         }
+@@ -53,13 +54,46 @@ public class LevelChunkTicks<T> implements TickContainerAccess<T>, SerializableT
+         this.tickQueue.clear();
+         for (final ScheduledTick<T> entry : queue) {
+             final ScheduledTick<T> newEntry = new ScheduledTick<>(
+-                entry.type(), entry.pos(), entry.triggerTick() + offset, entry.subTickOrder()
++                entry.type(), entry.pos(), entry.triggerTick() + offset, entry.priority(), entry.subTickOrder() // VertexEngine - keep the priority
+             );
+             this.tickQueue.add(newEntry);
+         }
+     }
+     // Folia end - region threading
+ 
++    // VertexEngine start - a module may keep the ticks
++    /** Who has them. Then none are here. */
++    private net.minecraft.world.level.redstone.@Nullable VertexCircuits vertex$lentTo;
++    private long vertex$pos;
++
++    /** Hands over all ticks, or returns false if they still wait for the chunk to tick. */
++    public boolean vertex$lend(final net.minecraft.world.level.redstone.VertexCircuits to, final long pos) {
++        if (this.pendingTicks != null) {
++            return false;
++        }
++        for (final ScheduledTick<T> tick : this.tickQueue) {
++            to.addTick((ScheduledTick<net.minecraft.world.level.block.Block>) tick);
++        }
++        this.tickQueue.clear();
++        this.ticksPerPosition.clear();
++        this.vertex$pos = pos;
++        this.vertex$lentTo = to;
++        return true;
++    }
++
++    public void vertex$takeBack() {
++        final net.minecraft.world.level.redstone.VertexCircuits from = this.vertex$lentTo;
++        if (from != null) {
++            this.vertex$lentTo = null;
++            this.dirty = true;
++            from.giveBack(this.vertex$pos, tick -> {
++                this.tickQueue.add((ScheduledTick<T>) tick);
++                this.ticksPerPosition.add(tick);
++            });
++        }
++    }
++    // VertexEngine end
++
+     public LevelChunkTicks() {
+     }
+ 
+@@ -76,10 +110,12 @@ public class LevelChunkTicks<T> implements TickContainerAccess<T>, SerializableT
+     }
+ 
+     public @Nullable ScheduledTick<T> peek() {
++        this.vertex$takeBack(); // VertexEngine
+         return this.tickQueue.peek();
+     }
+ 
+     public @Nullable ScheduledTick<T> poll() {
++        this.vertex$takeBack(); // VertexEngine
+         ScheduledTick<T> result = this.tickQueue.poll();
+         if (result != null) {
+             this.ticksPerPosition.remove(result); this.dirty = true; // Paper - rewrite chunk system
+@@ -90,6 +126,12 @@ public class LevelChunkTicks<T> implements TickContainerAccess<T>, SerializableT
+ 
+     @Override
+     public void schedule(final ScheduledTick<T> tick) {
++        // VertexEngine start
++        if (this.vertex$lentTo != null) {
++            this.vertex$lentTo.addTick((ScheduledTick<net.minecraft.world.level.block.Block>) tick);
++            return;
++        }
++        // VertexEngine end
+         if (this.ticksPerPosition.add(tick)) {
+             this.scheduleUnchecked(tick); this.dirty = true; // Paper - rewrite chunk system
+         }
+@@ -104,10 +146,12 @@ public class LevelChunkTicks<T> implements TickContainerAccess<T>, SerializableT
+ 
+     @Override
+     public boolean hasScheduledTick(final BlockPos pos, final T type) {
++        if (this.vertex$lentTo != null) return this.vertex$lentTo.hasTick(pos, (net.minecraft.world.level.block.Block) type); // VertexEngine
+         return this.ticksPerPosition.contains(ScheduledTick.probe(type, pos));
+     }
+ 
+     public void removeIf(final Predicate<ScheduledTick<T>> test) {
++        this.vertex$takeBack(); // VertexEngine
+         Iterator<ScheduledTick<T>> iterator = this.tickQueue.iterator();
+ 
+         while (iterator.hasNext()) {
+@@ -120,16 +164,18 @@ public class LevelChunkTicks<T> implements TickContainerAccess<T>, SerializableT
+     }
+ 
+     public Stream<ScheduledTick<T>> getAll() {
++        this.vertex$takeBack(); // VertexEngine
+         return this.tickQueue.stream();
+     }
+ 
+     @Override
+-    public int count() {
++    public int count() { // VertexEngine - without those a module has, as any thread may ask
+         return this.tickQueue.size() + (this.pendingTicks != null ? this.pendingTicks.size() : 0);
+     }
+ 
+     @Override
+     public List<SavedTick<T>> pack(final long currentTick) {
++        this.vertex$takeBack(); // VertexEngine
+         this.lastSaved = currentTick; // Paper - rewrite chunk system
+         List<SavedTick<T>> ticks = new ArrayList<>(this.tickQueue.size());
+         if (this.pendingTicks != null) {
+diff --git a/net/minecraft/world/ticks/LevelTicks.java b/net/minecraft/world/ticks/LevelTicks.java
+index 52a7da01ce84b93a4444a002effa261d20e1a707..57c10a6c88736f9b379c7a7e8c93e29c391dc059 100644
+--- a/net/minecraft/world/ticks/LevelTicks.java
++++ b/net/minecraft/world/ticks/LevelTicks.java
+@@ -104,6 +104,33 @@ public class LevelTicks<T> implements LevelTickAccess<T> {
+         this.tickCheck = tickCheck;
+     }
+ 
++    // VertexEngine start - a module may keep the ticks of chunks
++    /** Passes on the chunks that have a tick until then. */
++    public void vertex$due(final long currentTick, final java.util.function.LongConsumer output) {
++        final it.unimi.dsi.fastutil.longs.LongArrayList due = new it.unimi.dsi.fastutil.longs.LongArrayList();
++        for (final ObjectIterator<Entry> it = Long2LongMaps.fastIterator(this.nextTickForContainer); it.hasNext();) {
++            final Entry entry = it.next();
++            if (entry.getLongValue() <= currentTick) {
++                due.add(entry.getLongKey());
++            }
++        }
++        due.forEach(output);
++    }
++
++    public @org.jspecify.annotations.Nullable LevelChunkTicks<T> vertex$container(final long pos) {
++        return this.allContainers.get(pos);
++    }
++
++    /** When a chunk ticks next is for the module to know, or for this again. */
++    public void vertex$next(final long pos, final @org.jspecify.annotations.Nullable ScheduledTick<T> nextTick) {
++        if (nextTick == null) {
++            this.nextTickForContainer.remove(pos);
++        } else {
++            this.nextTickForContainer.put(pos, nextTick.triggerTick());
++        }
++    }
++    // VertexEngine end
++
+     public void addContainer(final ChunkPos pos, final LevelChunkTicks<T> container) {
+         long posKey = pos.pack();
+         this.allContainers.put(posKey, container);
+@@ -128,6 +155,7 @@ public class LevelTicks<T> implements LevelTickAccess<T> {
+     public void removeContainer(final ChunkPos pos) {
+         long chunkKey = pos.pack();
+         LevelChunkTicks<T> removedContainer = this.allContainers.remove(chunkKey);
++        if (removedContainer != null) removedContainer.vertex$takeBack(); // VertexEngine
+         this.nextTickForContainer.remove(chunkKey);
+         if (removedContainer != null) {
+             removedContainer.setOnTickAdded(null);
+@@ -280,6 +308,14 @@ public class LevelTicks<T> implements LevelTickAccess<T> {
+ 
+     @Override
+     public boolean willTickThisTick(final BlockPos pos, final T type) {
++        // VertexEngine start
++        if (this.isBlock) {
++            final net.minecraft.world.level.redstone.VertexCircuits circuits = this.world.getCurrentWorldData().vertex$circuits;
++            if (circuits.runsTicks()) {
++                return circuits.willTick(pos, (net.minecraft.world.level.block.Block) type);
++            }
++        }
++        // VertexEngine end
+         this.calculateTickSetIfNeeded();
+         return this.toRunThisTickSet.contains(ScheduledTick.probe(type, pos));
+     }

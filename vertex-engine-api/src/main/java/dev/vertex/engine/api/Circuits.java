@@ -76,17 +76,21 @@ public interface Circuits {
      */
     void start(long states, int count, long defaults, int blocks, int voidAir);
 
+    /** Whether the module decides which ticks run when. */
+    boolean runsTicks();
+
     Region region(World world, int minY, int height, int mostUpdates);
 
     /** The redstone of one region. Only the thread that ticks it calls. Exceptions of {@link World} come out of these. */
     interface Region {
 
         /**
-         * Memory both sides use. Longs: the region's redstone time, flags in the first half and the most ticks at once in the
+         * Memory both sides use. Longs: the region's redstone time, flags in the first half and nothing in the
          * other, whether the engine holds back an exception, the address and the length of the list, and the address,
          * room and length of the list of blocks that changed, where each has a position, then the state before and
          * from bit 16 the one after. If a comparator gives something else now, both are the same, bit 32 is set, and what
-         * it gives is from bit 33. Last, as ints, the world border: the first x inside, the first beyond, and the same for z. Who has gone through a list sets its length to 0.
+         * it gives is from bit 33. Last, as ints, the world border: the first x inside, the first beyond, and the same for z; and the
+         * address of a long that counts the ticks scheduled in the world, which other threads count on as well. Who has gone through a list sets its length to 0.
          */
         long desk();
 
@@ -110,6 +114,24 @@ public interface Circuits {
 
         /** Runs the tick of a block, or returns false if the server has to. */
         boolean tick(long pos, int state);
+
+        /** Runs all ticks that are due, but at most so many, and returns how many that were. */
+        int runTicks(long time, int most);
+
+        /** The engine lends the ticks of a chunk from now on. They follow one by one. */
+        void openTicks(int x, int z);
+
+        /** Adds a tick in a chunk whose ticks are lent, unless the block has one. */
+        void addTick(long pos, int block, long at, int priority, long order);
+
+        /** As {@link World#hasTick}, for the chunks whose ticks are lent. */
+        boolean hasTick(long pos, int block, boolean thisTick);
+
+        /**
+         * Writes the first tick of a chunk to {@code into} and forgets it: its position, block, time, priority and
+         * order. Returns false once there is none, and from then on the engine has the chunk again.
+         */
+        boolean giveTick(int x, int z, long into);
 
         /** Runs a block event. Answers with whether players are to be told, or {@link #LEFT} if the server has to run it. */
         int blockEvent(long pos, int state, int a, int b);
@@ -177,6 +199,18 @@ public interface Circuits {
         void schedule(long pos, int block, int delay, int priority);
 
         boolean hasTick(long pos, int block, boolean thisTick);
+
+        /** Lends the ticks of a chunk, or returns false if they are not the region's to lend. */
+        boolean lendTicks(int x, int z);
+
+        /** Whether the blocks in a chunk tick. */
+        boolean ticksAt(int x, int z);
+
+        /** Runs the tick of a block the module has no rules for, if the block is still there. */
+        void tickBlock(long pos, int block);
+
+        /** Between ticks, at times: lets the server do other work that cannot wait. */
+        void betweenTicks();
 
         void pushEvent(long pos, int block, int a, int b);
 

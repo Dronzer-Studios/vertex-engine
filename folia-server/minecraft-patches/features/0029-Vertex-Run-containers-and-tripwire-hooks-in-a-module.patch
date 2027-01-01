@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vertex-build <build@localhost>
+Date: Fri, 1 Jan 2027 17:59:59 +0000
+Subject: [PATCH] Vertex Run containers and tripwire hooks in a module
+
+
+diff --git a/net/minecraft/world/level/block/TripWireHookBlock.java b/net/minecraft/world/level/block/TripWireHookBlock.java
+index 9e1ecb7576ac9c527fd0cfefb648fe2f27e31662..264c9b44a2fcacb1a72b8cb36aa6066d02ba96ab 100644
+--- a/net/minecraft/world/level/block/TripWireHookBlock.java
++++ b/net/minecraft/world/level/block/TripWireHookBlock.java
+@@ -115,6 +115,14 @@ public class TripWireHookBlock extends Block {
+         final int wireSource,
+         final @Nullable BlockState wireSourceState
+     ) {
++        // VertexEngine start
++        if (level instanceof final ServerLevel serverLevel) {
++            final net.minecraft.world.level.redstone.VertexCircuits circuits = serverLevel.getCurrentWorldData().vertex$circuits;
++            if (circuits.active() && circuits.hook(pos, state, isBeingDestroyed, canUpdate, wireSource, wireSourceState)) {
++                return;
++            }
++        }
++        // VertexEngine end
+         Optional<Direction> facingOptional = state.getOptionalValue(FACING);
+         if (facingOptional.isPresent()) {
+             Direction direction = facingOptional.get();
+@@ -216,6 +224,15 @@ public class TripWireHookBlock extends Block {
+         calculateState(level, pos, state, false, true, -1, null);
+     }
+ 
++    // VertexEngine start
++    /** Has a hook be heard as if it had changed that way. */
++    public static void vertex$emit(final Level level, final BlockPos pos, final int what) {
++        final boolean power = what == dev.vertex.engine.api.Circuits.HOOK_ON || what == dev.vertex.engine.api.Circuits.HOOK_OFF;
++        final boolean on = what == dev.vertex.engine.api.Circuits.HOOK_ON || what == dev.vertex.engine.api.Circuits.HOOK_ATTACH;
++        emitState(level, pos, !power && on, power && on, !power && !on, power && !on);
++    }
++    // VertexEngine end
++
+     private static void emitState(
+         final Level level, final BlockPos pos, final boolean attached, final boolean powered, final boolean wasAttached, final boolean wasPowered
+     ) {

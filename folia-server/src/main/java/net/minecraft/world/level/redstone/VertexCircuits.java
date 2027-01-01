@@ -34,12 +34,15 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ComparatorBlock;
 import net.minecraft.world.level.block.CopperBulbBlock;
+import net.minecraft.world.level.block.CrafterBlock;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.level.block.RedstoneTorchBlock;
 import net.minecraft.world.level.block.SupportType;
 import net.minecraft.world.level.block.TrapDoorBlock;
+import net.minecraft.world.level.block.TripWireHookBlock;
 import net.minecraft.world.level.block.entity.ComparatorBlockEntity;
+import net.minecraft.world.level.block.entity.CrafterBlockEntity;
 import net.minecraft.world.level.block.piston.MovingPistonBlock;
 import net.minecraft.world.level.block.piston.PistonBaseBlock;
 import net.minecraft.world.level.block.piston.PistonMovingBlockEntity;
@@ -251,6 +254,12 @@ public final class VertexCircuits implements Circuits.World {
         if (VertexRedstone.blockBreaking()) {
             flags |= Circuits.BREAK_BLOCKS;
         }
+        if (io.papermc.paper.configuration.GlobalConfiguration.get().blockUpdates.disableTripwireUpdates) {
+            flags |= Circuits.NO_TRIPWIRE;
+        }
+        if (VertexRedstone.hooksWithoutBlock()) {
+            flags |= Circuits.HOOKS_ANYWHERE;
+        }
         MEMORY.set(INT, this.desk + FLAGS, flags);
     }
 
@@ -384,6 +393,16 @@ public final class VertexCircuits implements Circuits.World {
         return this.region != null && this.region.hasTick(pos.asLong(), id(block), true);
     }
 
+    /** Works out a tripwire hook, or returns false if the server has to. */
+    public boolean hook(final BlockPos pos, final BlockState state, final boolean gone, final boolean tells, final int source, final @Nullable BlockState sourceState) {
+        final Circuits.Region region = this.open();
+        try {
+            return region.hook(pos.asLong(), state.vertex$id, gone, tells, source, sourceState == null ? 0 : sourceState.vertex$id);
+        } finally {
+            this.close();
+        }
+    }
+
     /** Runs a block event. Answers with whether players are to be told, or {@link Circuits.Region#LEFT}. */
     public int blockEvent(final BlockPos pos, final BlockState state, final int a, final int b) {
         final Circuits.Region region = this.open();
@@ -448,6 +467,7 @@ public final class VertexCircuits implements Circuits.World {
                     at, this.blockState(at), state, Direction.from3DDataValue((int) more & 7), (more & 8) != 0, (more & 16) != 0
                 ));
             }
+            case Circuits.HOOK -> TripWireHookBlock.vertex$emit(this.level, pos.immutable(), number);
             case Circuits.RESEND -> this.level.getChunkSource().blockChanged(pos);
             case Circuits.TOO_MANY ->
                 LOGGER.error("Too many chained neighbor updates. Skipping the rest. First skipped position: {}", pos.toShortString());
@@ -462,6 +482,9 @@ public final class VertexCircuits implements Circuits.World {
         final BlockState before = chunk.setBlockState(pos, state, flags & ~(Block.UPDATE_NEIGHBORS | Block.UPDATE_MOVE_BY_PISTON) | Block.UPDATE_SKIP_ON_PLACE);
         if (before == null) {
             return;
+        }
+        if (state.getBlock() instanceof CrafterBlock && this.level.getBlockEntity(pos) instanceof final CrafterBlockEntity crafter) {
+            crafter.setTriggered(state.getValue(CrafterBlock.TRIGGERED));
         }
         this.level.chunkPacketBlockController.onBlockChange(this.level, pos, state, before, flags, Block.UPDATE_LIMIT);
         if (before.getBlock() == state.getBlock() && !(state.getBlock() instanceof DoorBlock || state.getBlock() instanceof TrapDoorBlock

@@ -35,12 +35,19 @@ public interface Circuits {
     int MOVING = 8;
     /** Send players the block as it is. */
     int RESEND = 9;
+    /** Have a tripwire hook be heard: the number is one of those below. */
+    int HOOK = 10;
 
     int SOUND_BULB = 1;
     /** Of a door, trapdoor or gate; the last long of the entry says whether it opens. */
     int SOUND_DOOR = 2;
     int SOUND_PISTON_OUT = 3;
     int SOUND_PISTON_IN = 4;
+
+    int HOOK_ON = 1;
+    int HOOK_OFF = 2;
+    int HOOK_ATTACH = 3;
+    int HOOK_DETACH = 4;
 
     int EVENT_OPEN = 1;
     int EVENT_CLOSE = 2;
@@ -63,6 +70,10 @@ public interface Circuits {
     int DUPLICATE = 64;
     /** Pistons may remove what players cannot. */
     int BREAK_BLOCKS = 128;
+    /** The server is set to leave string alone: leave hooks to it. */
+    int NO_TRIPWIRE = 256;
+    /** A hook is written back even if it is not there any more, as on the official server. */
+    int HOOKS_ANYWHERE = 512;
 
     /** Given to {@link World#neighborChanged} if there is no event to call. */
     long NO_EVENT = Long.MIN_VALUE;
@@ -132,6 +143,16 @@ public interface Circuits {
          * order. Returns false once there is none, and from then on the engine has the chunk again.
          */
         boolean giveTick(int x, int z, long into);
+
+        /**
+         * Works out a tripwire hook and what it holds, or returns false if the server has to.
+         *
+         * @param gone        the hook is being removed
+         * @param tells       tell the blocks around it
+         * @param source      how far from the hook string changed, or -1
+         * @param sourceState what is taken to be there
+         */
+        boolean hook(long pos, int state, boolean gone, boolean tells, int source, int sourceState);
 
         /** Runs a block event. Answers with whether players are to be told, or {@link #LEFT} if the server has to run it. */
         int blockEvent(long pos, int state, int a, int b);
